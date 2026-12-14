@@ -32,9 +32,11 @@ from .nw import (
     nw_predict,
     nw_predict_mv,
 )
+from .result import BandwidthResult
 
 __all__ = [
     "_KERNELS",
+    "BandwidthResult",
     "kde_bandwidth",
     "kde_bandwidth_mv",
     "kde_evaluate",

@@ -167,4 +167,4 @@ def test_nw_bandwidth_mv_newton_vs_numba_consistency() -> None:
     h_numpy = _newton_armijo_mv_nw(X, y, h0, "gauss")
     h_numba = _newton_armijo_mv_nw_numba(X, y, h0)
 
-    assert math.isclose(h_numpy, h_numba, rel_tol=0.01)
+    assert math.isclose(h_numpy.bandwidth, h_numba.bandwidth, rel_tol=0.01)

@@ -1,7 +1,7 @@
 """KDE bandwidth selection via LSCV minimization."""
 
 import warnings
-from typing import Any
+from typing import Any, Literal, overload
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -24,13 +24,12 @@ from ._numba_kde import (
 )
 from ._optim import (
     _bandwidth_floor,
-    _grad_converged,
-    _line_search,
     _newton_armijo,
-    _newton_step,
     _silverman_h,
     _subsample,
+    _univariate_search,
 )
+from .result import BandwidthResult, _Search, _selection
 
 
 def lscv_score(x: NDArray[Any], h: float, kernel: str = "gauss") -> float:
@@ -168,13 +167,39 @@ def _lscv_score_numba_wrapper(x: NDArray[Any], h: float, kernel: str) -> float:
     raise ValueError(f"Numba not available for kernel {kernel!r}")
 
 
+@overload
 def kde_bandwidth(
     x: ArrayLike,
     kernel: str = "gauss",
     h0: float | None = None,
     max_n: int | None = 5000,
     seed: int | None = None,
-) -> float:
+    *,
+    return_result: Literal[False] = False,
+) -> float: ...
+
+
+@overload
+def kde_bandwidth(
+    x: ArrayLike,
+    kernel: str = "gauss",
+    h0: float | None = None,
+    max_n: int | None = 5000,
+    seed: int | None = None,
+    *,
+    return_result: Literal[True],
+) -> BandwidthResult: ...
+
+
+def kde_bandwidth(
+    x: ArrayLike,
+    kernel: str = "gauss",
+    h0: float | None = None,
+    max_n: int | None = 5000,
+    seed: int | None = None,
+    *,
+    return_result: bool = False,
+) -> float | BandwidthResult:
     """Select optimal KDE bandwidth via Newton-Armijo on LSCV.
 
     Uses analytic gradients and Hessians for fast convergence (6-12 evaluations
@@ -187,9 +212,10 @@ def kde_bandwidth(
         max_n: Maximum sample size for optimization. If len(x) > max_n, a random
             subsample is used. Set to None to disable subsampling.
         seed: Random seed for reproducible subsampling.
+        return_result: Return the score, sample and search diagnostics.
 
     Returns:
-        float: Optimal bandwidth that minimizes the LSCV criterion.
+        The selected bandwidth, or a BandwidthResult if return_result=True.
 
     Examples:
         >>> import numpy as np
@@ -203,19 +229,16 @@ def kde_bandwidth(
             f"kernel must be one of {list(_KERNELS.keys())}, got {kernel!r}"
         )
 
-    rng = np.random.default_rng(seed)
-    x_opt, _ = _subsample(x_arr, None, max_n, rng)
-
-    if h0 is None:
-        h0 = _silverman_h(x_opt, kernel)
-
-    return _newton_armijo(
-        _lscv_numba_wrapper,
+    x_opt, _ = _subsample(x_arr, None, max_n, np.random.default_rng(seed))
+    search = _univariate_search(
+        lambda h: _lscv_numba_wrapper(x_opt, h, kernel),
+        lambda h: _lscv_score_numba_wrapper(x_opt, h, kernel),
         x_opt,
-        None,
-        h0,
+        _silverman_h(x_opt, kernel) if h0 is None else h0,
         kernel,
-        score_only=_lscv_score_numba_wrapper,
+    )
+    return _selection(
+        search, return_result, "lscv", kernel, len(x_arr), len(x_opt), max_n, seed
     )
 
 
@@ -322,24 +345,17 @@ def _newton_armijo_mv(
     kernel: str,
     tol: float = 1e-5,
     max_iter: int = 15,
-) -> float:
-    """Run Newton-Armijo optimization for multivariate bandwidth selection."""
-    h = h0
-    h_floor = _bandwidth_floor(h0)
-    for _ in range(max_iter):
-        f, g, hess = lscv_mv(data, h, kernel)
-        if _grad_converged(g, h, f, hess, tol):
-            break
-        step = _newton_step(g, hess, h)
-        if step == 0.0:
-            break
-        accepted = _line_search(
-            lambda hh: lscv_mv(data, hh, kernel)[0], h, step, f, h_floor
-        )
-        if accepted is None:
-            break
-        h = accepted[0]
-    return h
+) -> _Search:
+    """Run the multivariate search with the configured objective."""
+    return _newton_armijo(
+        lambda h: lscv_mv(data, h, kernel),
+        lambda h: lscv_mv(data, h, kernel)[0],
+        h0,
+        _bandwidth_floor(h0),
+        tol=tol,
+        max_iter=max_iter,
+        check_change=False,
+    )
 
 
 def _newton_armijo_mv_numba(
@@ -347,24 +363,17 @@ def _newton_armijo_mv_numba(
     h0: float,
     tol: float = 1e-5,
     max_iter: int = 15,
-) -> float:
-    """Run Numba Newton-Armijo optimization for multivariate bandwidth selection."""
-    h = h0
-    h_floor = _bandwidth_floor(h0)
-    for _ in range(max_iter):
-        f, g, hess = lscv_mv_numba_gauss(data, h)
-        if _grad_converged(g, h, f, hess, tol):
-            break
-        step = _newton_step(g, hess, h)
-        if step == 0.0:
-            break
-        accepted = _line_search(
-            lambda hh: lscv_mv_numba_gauss(data, hh)[0], h, step, f, h_floor
-        )
-        if accepted is None:
-            break
-        h = accepted[0]
-    return h
+) -> _Search:
+    """Run the multivariate search with the configured objective."""
+    return _newton_armijo(
+        lambda h: lscv_mv_numba_gauss(data, h),
+        lambda h: lscv_mv_numba_gauss(data, h)[0],
+        h0,
+        _bandwidth_floor(h0),
+        tol=tol,
+        max_iter=max_iter,
+        check_change=False,
+    )
 
 
 def kde_evaluate(
@@ -486,6 +495,7 @@ def kde_evaluate_mv(
     return K_prod.sum(axis=1) / (n * h**d)
 
 
+@overload
 def kde_bandwidth_mv(
     data: ArrayLike,
     kernel: str = "gauss",
@@ -493,7 +503,34 @@ def kde_bandwidth_mv(
     max_n: int | None = 3000,
     seed: int | None = None,
     standardize: bool = True,
-) -> float:
+    *,
+    return_result: Literal[False] = False,
+) -> float: ...
+
+
+@overload
+def kde_bandwidth_mv(
+    data: ArrayLike,
+    kernel: str = "gauss",
+    h0: float | None = None,
+    max_n: int | None = 3000,
+    seed: int | None = None,
+    standardize: bool = True,
+    *,
+    return_result: Literal[True],
+) -> BandwidthResult: ...
+
+
+def kde_bandwidth_mv(
+    data: ArrayLike,
+    kernel: str = "gauss",
+    h0: float | None = None,
+    max_n: int | None = 3000,
+    seed: int | None = None,
+    standardize: bool = True,
+    *,
+    return_result: bool = False,
+) -> float | BandwidthResult:
     """Select optimal multivariate KDE bandwidth via Newton-Armijo on LSCV.
 
     Uses product kernel with isotropic bandwidth across all dimensions.
@@ -509,10 +546,11 @@ def kde_bandwidth_mv(
         seed: Random seed for reproducible subsampling.
         standardize: If True, standardize each dimension to unit variance
             before bandwidth selection.
+        return_result: Return the score, sample and search diagnostics.
 
     Returns:
-        float: Optimal bandwidth that minimizes the LSCV criterion. If
-            standardize=True, this is the bandwidth for the standardized data.
+        The selected bandwidth, or a BandwidthResult if return_result=True.
+        When standardized, the bandwidth is in scaled predictor units.
 
     Examples:
         >>> import numpy as np
@@ -538,21 +576,21 @@ def kde_bandwidth_mv(
             stacklevel=2,
         )
 
-    rng = np.random.default_rng(seed)
-    if max_n is not None and n > max_n:
-        idx = rng.choice(n, size=max_n, replace=False)
-        data_opt = data_arr[idx]
-    else:
-        data_opt = data_arr
-
+    data_opt, _ = _subsample(data_arr, None, max_n, np.random.default_rng(seed))
+    scales = None
     if standardize:
         stds = np.std(data_opt, axis=0, ddof=1)
         stds = np.where(stds > 0, stds, 1.0)
         data_opt = data_opt / stds
+        scales = tuple(map(float, stds))
 
     if h0 is None:
         h0 = _silverman_h_mv(data_opt)
 
     if kernel == "gauss":
-        return _newton_armijo_mv_numba(data_opt, h0)
-    return _newton_armijo_mv(data_opt, h0, kernel)
+        search = _newton_armijo_mv_numba(data_opt, h0)
+    else:
+        search = _newton_armijo_mv(data_opt, h0, kernel)
+    return _selection(
+        search, return_result, "lscv", kernel, n, len(data_opt), max_n, seed, d, scales
+    )

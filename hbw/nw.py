@@ -1,7 +1,7 @@
 """NW bandwidth selection via LOOCV-MSE minimization."""
 
 import warnings
-from typing import Any, cast
+from typing import Any, Literal, cast, overload
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -24,14 +24,13 @@ from ._numba_nw import (
     loocv_score_numba_unif,
 )
 from ._optim import (
-    _grad_converged,
-    _line_search,
     _newton_armijo,
-    _newton_step,
     _silverman_h,
     _subsample,
+    _univariate_search,
 )
 from ._uniform_nw import _uniform_nw_bandwidth
+from .result import BandwidthResult, _Search, _selection
 
 
 def _nw_weights(
@@ -358,6 +357,7 @@ def _loocv_score_numba_wrapper(
     raise ValueError(f"Numba not available for kernel {kernel!r}")
 
 
+@overload
 def nw_bandwidth(
     x: ArrayLike,
     y: ArrayLike,
@@ -365,7 +365,34 @@ def nw_bandwidth(
     h0: float | None = None,
     max_n: int | None = 5000,
     seed: int | None = None,
-) -> float:
+    *,
+    return_result: Literal[False] = False,
+) -> float: ...
+
+
+@overload
+def nw_bandwidth(
+    x: ArrayLike,
+    y: ArrayLike,
+    kernel: str = "gauss",
+    h0: float | None = None,
+    max_n: int | None = 5000,
+    seed: int | None = None,
+    *,
+    return_result: Literal[True],
+) -> BandwidthResult: ...
+
+
+def nw_bandwidth(
+    x: ArrayLike,
+    y: ArrayLike,
+    kernel: str = "gauss",
+    h0: float | None = None,
+    max_n: int | None = 5000,
+    seed: int | None = None,
+    *,
+    return_result: bool = False,
+) -> float | BandwidthResult:
     """Select a Nadaraya-Watson bandwidth by leave-one-out mean squared error.
 
     The uniform kernel searches distinct neighborhoods on samples up to 64
@@ -380,9 +407,10 @@ def nw_bandwidth(
         max_n: Maximum sample size for optimization. If len(x) > max_n, a random
             subsample is used. Set to None to disable subsampling.
         seed: Random seed for reproducible subsampling.
+        return_result: Return the score, sample and search diagnostics.
 
     Returns:
-        float: Selected bandwidth for the LOOCV MSE criterion.
+        The selected bandwidth, or a BandwidthResult if return_result=True.
 
     Examples:
         >>> import numpy as np
@@ -402,21 +430,20 @@ def nw_bandwidth(
             f"kernel must be one of {list(_KERNELS.keys())}, got {kernel!r}"
         )
 
-    rng = np.random.default_rng(seed)
-    x_opt, y_opt = _subsample(x_arr, y_arr, max_n, rng)
-
+    x_opt, y_opt = _subsample(x_arr, y_arr, max_n, np.random.default_rng(seed))
+    response = cast("NDArray[Any]", y_opt)
     if kernel == "unif":
-        return _uniform_nw_bandwidth(x_opt, cast("NDArray[Any]", y_opt), h0)
-    if h0 is None:
-        h0 = _silverman_h(x_opt, kernel)
-
-    return _newton_armijo(
-        _loocv_numba_wrapper,
-        x_opt,
-        y_opt,
-        h0,
-        kernel,
-        score_only=_loocv_score_numba_wrapper,
+        search = _uniform_nw_bandwidth(x_opt, response, h0)
+    else:
+        search = _univariate_search(
+            lambda h: _loocv_numba_wrapper(x_opt, response, h, kernel),
+            lambda h: _loocv_score_numba_wrapper(x_opt, response, h, kernel),
+            x_opt,
+            _silverman_h(x_opt, kernel) if h0 is None else h0,
+            kernel,
+        )
+    return _selection(
+        search, return_result, "loocv_mse", kernel, len(x_arr), len(x_opt), max_n, seed
     )
 
 
@@ -508,28 +535,17 @@ def _newton_armijo_mv_nw(
     kernel: str,
     tol: float = 1e-5,
     max_iter: int = 15,
-) -> float:
-    """Run Newton-Armijo optimization for multivariate NW bandwidth selection."""
-    h = h0
-    f_prev = float("inf")
-    for _ in range(max_iter):
-        f, g, hess = loocv_mse_mv(data, y, h, kernel)
-        if _grad_converged(g, h, f, hess, tol):
-            break
-        if abs(f - f_prev) < 1e-8 * abs(f):
-            break
-        f_prev = f
-
-        step = _newton_step(g, hess, h)
-        if step == 0.0:
-            break
-        accepted = _line_search(
-            lambda hh: loocv_mse_mv(data, y, hh, kernel)[0], h, step, f, 0.01 * h0
-        )
-        if accepted is None:
-            break
-        h = accepted[0]
-    return h
+) -> _Search:
+    """Run the multivariate search with the configured objective."""
+    return _newton_armijo(
+        lambda h: loocv_mse_mv(data, y, h, kernel),
+        lambda h: loocv_mse_mv(data, y, h, kernel)[0],
+        h0,
+        0.01 * h0,
+        tol=tol,
+        max_iter=max_iter,
+        check_change=True,
+    )
 
 
 def _newton_armijo_mv_nw_numba(
@@ -538,28 +554,17 @@ def _newton_armijo_mv_nw_numba(
     h0: float,
     tol: float = 1e-5,
     max_iter: int = 15,
-) -> float:
-    """Run Numba Newton-Armijo optimization for multivariate NW bandwidths."""
-    h = h0
-    f_prev = float("inf")
-    for _ in range(max_iter):
-        f, g, hess = loocv_mv_numba_gauss(data, y, h)
-        if _grad_converged(g, h, f, hess, tol):
-            break
-        if abs(f - f_prev) < 1e-8 * abs(f):
-            break
-        f_prev = f
-
-        step = _newton_step(g, hess, h)
-        if step == 0.0:
-            break
-        accepted = _line_search(
-            lambda hh: loocv_score_mv_numba_gauss(data, y, hh), h, step, f, 0.01 * h0
-        )
-        if accepted is None:
-            break
-        h = accepted[0]
-    return h
+) -> _Search:
+    """Run the multivariate search with the configured objective."""
+    return _newton_armijo(
+        lambda h: loocv_mv_numba_gauss(data, y, h),
+        lambda h: loocv_score_mv_numba_gauss(data, y, h),
+        h0,
+        0.01 * h0,
+        tol=tol,
+        max_iter=max_iter,
+        check_change=True,
+    )
 
 
 def nw_predict(
@@ -711,6 +716,7 @@ def nw_predict_mv(
     return y_pred
 
 
+@overload
 def nw_bandwidth_mv(
     data: ArrayLike,
     y: ArrayLike,
@@ -719,7 +725,36 @@ def nw_bandwidth_mv(
     max_n: int | None = 3000,
     seed: int | None = None,
     standardize: bool = True,
-) -> float:
+    *,
+    return_result: Literal[False] = False,
+) -> float: ...
+
+
+@overload
+def nw_bandwidth_mv(
+    data: ArrayLike,
+    y: ArrayLike,
+    kernel: str = "gauss",
+    h0: float | None = None,
+    max_n: int | None = 3000,
+    seed: int | None = None,
+    standardize: bool = True,
+    *,
+    return_result: Literal[True],
+) -> BandwidthResult: ...
+
+
+def nw_bandwidth_mv(
+    data: ArrayLike,
+    y: ArrayLike,
+    kernel: str = "gauss",
+    h0: float | None = None,
+    max_n: int | None = 3000,
+    seed: int | None = None,
+    standardize: bool = True,
+    *,
+    return_result: bool = False,
+) -> float | BandwidthResult:
     """Select optimal multivariate NW bandwidth via Newton-Armijo on LOOCV-MSE.
 
     Uses product kernel with isotropic bandwidth across all dimensions.
@@ -736,10 +771,11 @@ def nw_bandwidth_mv(
         seed: Random seed for reproducible subsampling.
         standardize: If True, standardize each predictor dimension to unit
             variance before bandwidth selection.
+        return_result: Return the score, sample and search diagnostics.
 
     Returns:
-        float: Optimal bandwidth that minimizes the LOOCV MSE criterion. If
-            standardize=True, this is the bandwidth for the standardized data.
+        The selected bandwidth, or a BandwidthResult if return_result=True.
+        When standardized, the bandwidth is in scaled predictor units.
 
     Examples:
         >>> import numpy as np
@@ -771,23 +807,33 @@ def nw_bandwidth_mv(
             stacklevel=2,
         )
 
-    rng = np.random.default_rng(seed)
-    if max_n is not None and n > max_n:
-        idx = rng.choice(n, size=max_n, replace=False)
-        data_opt = data_arr[idx]
-        y_opt = y_arr[idx]
-    else:
-        data_opt = data_arr
-        y_opt = y_arr
-
+    data_opt, sampled_y = _subsample(
+        data_arr, y_arr, max_n, np.random.default_rng(seed)
+    )
+    y_opt = cast("NDArray[Any]", sampled_y)
+    scales = None
     if standardize:
         stds = np.std(data_opt, axis=0, ddof=1)
         stds = np.where(stds > 0, stds, 1.0)
         data_opt = data_opt / stds
+        scales = tuple(map(float, stds))
 
     if h0 is None:
         h0 = _scott_h_mv_nw(data_opt)
 
     if kernel == "gauss":
-        return _newton_armijo_mv_nw_numba(data_opt, y_opt, h0)
-    return _newton_armijo_mv_nw(data_opt, y_opt, h0, kernel)
+        search = _newton_armijo_mv_nw_numba(data_opt, y_opt, h0)
+    else:
+        search = _newton_armijo_mv_nw(data_opt, y_opt, h0, kernel)
+    return _selection(
+        search,
+        return_result,
+        "loocv_mse",
+        kernel,
+        n,
+        len(data_opt),
+        max_n,
+        seed,
+        d,
+        scales,
+    )

@@ -38,13 +38,37 @@ Quick Start
    y = np.sin(x) + 0.1 * np.random.randn(len(x))
    h = nw_bandwidth(x, y)
 
+Inspecting the selected bandwidth
+----------------------------------
+
+Each of the four bandwidth selectors accepts ``return_result=True``. The
+default remains a single number. For example, the following call uses
+40 rows to choose the bandwidth. The score describes that sample.
+
+.. code-block:: python
+
+   x = np.linspace(-2, 2, 100)
+   result = nw_bandwidth(x, np.sin(x), kernel="unif", max_n=40, seed=7,
+                         return_result=True)
+   print(result.summary())
+   h = result.bandwidth
+   diagnostics = result.to_dict()
+
+For a multivariate search, ``result.scales`` gives the divisor used for
+each predictor. When present, apply those same divisors to the training
+and prediction data before using the bandwidth in scaled coordinates.
+Resampling with a fixed seed requires the same input order.
+
 API Reference
 -------------
 
 .. automodule:: hbw
-   :members: kde_bandwidth, nw_bandwidth, lscv, loocv_mse
+   :members: kde_bandwidth, kde_bandwidth_mv, nw_bandwidth, nw_bandwidth_mv, lscv, loocv_mse
    :undoc-members:
    :show-inheritance:
+
+.. autoclass:: hbw.BandwidthResult
+   :members: summary, to_dict
 
 Theory
 ------

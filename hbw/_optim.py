@@ -2,10 +2,13 @@
 
 import math
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
+
+from .result import _Search
 
 _UNIFORM_START_SCALES = (0.3, 0.5, 0.8, 1.0, 1.3, 1.5, 1.8, 2.0, 2.3, 2.5, 3.0)
 
@@ -169,76 +172,73 @@ def _line_search(
 
 
 def _newton_armijo(
-    objective: Callable[..., tuple[float, float, float]],
+    objective: Callable[[float], tuple[float, float, float]],
+    score_only: Callable[[float], float],
+    h0: float,
+    h_floor: float,
+    *,
+    tol: float = 1e-5,
+    max_iter: int = 15,
+    check_change: bool = True,
+) -> _Search:
+    """Record the accepted point and the actual reason the search stopped."""
+    h = h0
+    f = None
+    previous = float("inf")
+    iterations = 0
+    for _ in range(max_iter):
+        f, g, hess = objective(h)
+        if _grad_converged(g, h, f, hess, tol):
+            reason = "gradient_tolerance"
+            break
+        if check_change and abs(f - previous) < 1e-8 * abs(f):
+            reason = "score_tolerance"
+            break
+        previous = f
+        step = _newton_step(g, hess, h)
+        if step == 0.0:
+            reason = "zero_step"
+            break
+        accepted = _line_search(score_only, h, step, f, h_floor)
+        if accepted is None:
+            reason = "line_search_failed"
+            break
+        h, f = accepted
+        iterations += 1
+    else:
+        reason = "iteration_limit"
+        if f is None:
+            f = score_only(h)
+    return _Search(h, f, "newton_armijo", reason, h0, iterations=iterations)
+
+
+def _univariate_search(
+    objective: Callable[[float], tuple[float, float, float]],
+    score_only: Callable[[float], float],
     x: NDArray[Any],
-    y: NDArray[Any] | None,
     h0: float,
     kernel: str,
-    tol: float = 1e-5,
-    max_iter: int = 12,
-    score_only: Callable[..., float] | None = None,
-) -> float:
-    """Run Newton-Armijo optimization for bandwidth selection.
+) -> _Search:
+    """Select the best start, retaining the original full-score comparison."""
 
-    Args:
-        objective: Function returning (score, gradient, hessian).
-        x: Data array.
-        y: Optional response array (for NW regression).
-        h0: Initial bandwidth.
-        kernel: Kernel name.
-        tol: Relative convergence tolerance on the scaled gradient ``|g| * h / |f|``.
-        max_iter: Maximum Newton iterations.
-        score_only: Optional score-only function for efficient backtracking. If
-            None, uses objective(...)[0].
-
-    Returns:
-        float: Optimal bandwidth.
-    """
-
-    def _eval_score(h: float) -> float:
-        if score_only is not None:
-            return (
-                score_only(x, h, kernel) if y is None else score_only(x, y, h, kernel)
-            )
-        return (
-            objective(x, h, kernel)[0] if y is None else objective(x, y, h, kernel)[0]
+    def run(start: float) -> _Search:
+        search = _newton_armijo(
+            objective, score_only, start, _bandwidth_floor(start), max_iter=12
         )
+        if search.stop_reason == "iteration_limit":
+            return replace(search, score=objective(search.bandwidth)[0])
+        return search
 
-    def _eval_full(h: float) -> tuple[float, float, float]:
-        return objective(x, h, kernel) if y is None else objective(x, y, h, kernel)
-
-    def _run_from(h_start: float) -> tuple[float, float]:
-        h = h_start
-        h_floor = _bandwidth_floor(h_start)
-        f, g, H = _eval_full(h)
-        f_prev = float("inf")
-
-        for _ in range(max_iter):
-            if _grad_converged(g, h, f, H, tol):
-                break
-            if abs(f - f_prev) < 1e-8 * abs(f):
-                break
-            f_prev = f
-
-            step = _newton_step(g, H, h)
-            if step == 0.0:
-                break
-
-            accepted = _line_search(_eval_score, h, step, f, h_floor)
-            if accepted is None:
-                break
-            h = accepted[0]
-            f, g, H = _eval_full(h)
-
-        return h, f
-
-    h_best, f_best = _run_from(h0)
-
-    if kernel == "unif":
-        std = float(np.std(x, ddof=1))
-        for mult in _UNIFORM_START_SCALES:
-            h_cand, f_cand = _run_from(mult * std)
-            if f_cand < f_best:
-                h_best, f_best = h_cand, f_cand
-
-    return h_best
+    best = run(h0)
+    if kernel != "unif":
+        return best
+    std = float(np.std(x, ddof=1))
+    for mult in _UNIFORM_START_SCALES:
+        candidate = run(mult * std)
+        if (
+            candidate.score is not None
+            and best.score is not None
+            and candidate.score < best.score
+        ):
+            best = candidate
+    return replace(best, starts=1 + len(_UNIFORM_START_SCALES))

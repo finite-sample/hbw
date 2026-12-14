@@ -9,6 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ._optim import _UNIFORM_START_SCALES, _silverman_h
+from .result import _Search
 
 
 @numba.njit
@@ -67,7 +68,9 @@ def _window_loss(
     return loss
 
 
-def _exact_minimum(x: NDArray[Any], y: NDArray[Any], candidates: NDArray[Any]) -> float:
+def _exact_minimum(
+    x: NDArray[Any], y: NDArray[Any], candidates: NDArray[Any]
+) -> tuple[float, float | None]:
     """Compare rational losses without losing tiny differences alongside large terms."""
     # Every binary float has a power-of-two denominator. Converting to common
     # units once makes window sums exact; the common squared unit cancels.
@@ -88,10 +91,18 @@ def _exact_minimum(x: NDArray[Any], y: NDArray[Any], candidates: NDArray[Any]) -
             by_count[count] = by_count.get(count, 0) + numerator * numerator
         return sum((Fraction(ss, k * k) for k, ss in by_count.items()), Fraction())
 
-    return float(min(candidates, key=loss))
+    best, idx = min((loss(h), i) for i, h in enumerate(candidates))
+    mse = best / (len(x) * unit**2)
+    try:
+        score = float(mse)
+    except OverflowError:
+        return float(candidates[idx]), None
+    return float(candidates[idx]), None if mse and score == 0 else score
 
 
-def _uniform_nw_bandwidth(x: NDArray[Any], y: NDArray[Any], h0: float | None) -> float:
+def _uniform_nw_bandwidth(
+    x: NDArray[Any], y: NDArray[Any], h0: float | None
+) -> _Search:
     """Score each small-sample neighborhood or a bounded large-sample grid."""
     if len(x) < 2 or not (np.isfinite(x).all() and np.isfinite(y).all()):
         raise ValueError("uniform regression needs at least two finite observations")
@@ -100,7 +111,8 @@ def _uniform_nw_bandwidth(x: NDArray[Any], y: NDArray[Any], h0: float | None) ->
     order = np.lexsort((y, x))
     x, y = x[order], y[order]
     if x[0] == x[-1]:
-        return 1.0 if h0 is None else h0
+        h = 1.0 if h0 is None else h0
+        return _Search(h, None, "direct", "constant_predictor", h, starts=0)
 
     # Estimate scales in power-of-two units. Squaring the raw predictors for
     # their standard deviation can overflow or underflow even for a finite h.
@@ -133,14 +145,27 @@ def _uniform_nw_bandwidth(x: NDArray[Any], y: NDArray[Any], h0: float | None) ->
             candidates = np.clip(candidates, tiny, limit)
 
     candidates = np.r_[initial, candidates[(candidates > 0) & np.isfinite(candidates)]]
+
+    def result(h: float, score: float | None) -> _Search:
+        method = "exact" if len(x) <= 64 else "grid"
+        return _Search(
+            h,
+            score,
+            method,
+            "search_complete",
+            initial,
+            candidates=len(candidates),
+            starts=0,
+        )
+
     if len(x) <= 64:
-        return _exact_minimum(x, y, candidates)
+        return result(*_exact_minimum(x, y, candidates))
 
     # If the response range or individual nonzero magnitudes are small against
     # a common level, squaring scaled residuals can erase meaningful differences.
     nonzero = np.abs(y[y != 0])
     if not len(nonzero):
-        return initial
+        return _Search(initial, 0.0, "direct", "zero_response", initial, starts=0)
     min_exp = int(np.frexp(nonzero.min())[1])
     exponent = int(np.frexp(nonzero.max())[1])
     with np.errstate(over="ignore"):
@@ -148,11 +173,14 @@ def _uniform_nw_bandwidth(x: NDArray[Any], y: NDArray[Any], h0: float | None) ->
     if span > 0 and np.isfinite(span):
         min_exp = min(min_exp, int(np.frexp(span)[1]))
     if exponent - min_exp > 26:  # squaring doubles the exponent spread
-        return _exact_minimum(x, y, candidates)
+        return result(*_exact_minimum(x, y, candidates))
 
     y = np.ldexp(y, -exponent)
     center = max(0.0, float(y.min())) + min(0.0, float(y.max()))
     y = y - center
     high, low = _prefix_sum(y)
     losses = np.array([_window_loss(x, y, center, high, low, h) for h in candidates])
-    return float(candidates[losses.argmin()])
+    idx = losses.argmin()
+    with np.errstate(over="ignore", under="ignore"):
+        score = float(np.ldexp(losses[idx] / len(x), 2 * exponent))
+    return result(float(candidates[idx]), None if losses[idx] and score == 0 else score)

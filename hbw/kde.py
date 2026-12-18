@@ -131,40 +131,16 @@ def lscv(
     return score, grad, float(hess)
 
 
-def _lscv_numba_wrapper(
-    x: NDArray[Any], h: float, kernel: str
-) -> tuple[float, float, float]:
-    """Wrap numba functions to match numpy API signature."""
-    if kernel == "gauss":
-        return lscv_numba_gauss(x, h)
-    if kernel == "epan":
-        return lscv_numba_epan(x, h)
-    if kernel == "unif":
-        return lscv_numba_unif(x, h)
-    if kernel == "biweight":
-        return lscv_numba_biweight(x, h)
-    if kernel == "triweight":
-        return lscv_numba_triweight(x, h)
-    if kernel == "cosine":
-        return lscv_numba_cosine(x, h)
-    raise ValueError(f"Numba not available for kernel {kernel!r}")
-
-
-def _lscv_score_numba_wrapper(x: NDArray[Any], h: float, kernel: str) -> float:
-    """Wrap numba score functions to match numpy API signature."""
-    if kernel == "gauss":
-        return lscv_score_numba_gauss(x, h)
-    if kernel == "epan":
-        return lscv_score_numba_epan(x, h)
-    if kernel == "unif":
-        return lscv_score_numba_unif(x, h)
-    if kernel == "biweight":
-        return lscv_score_numba_biweight(x, h)
-    if kernel == "triweight":
-        return lscv_score_numba_triweight(x, h)
-    if kernel == "cosine":
-        return lscv_score_numba_cosine(x, h)
-    raise ValueError(f"Numba not available for kernel {kernel!r}")
+# The compiled LSCV objective for each kernel: (score with gradient and
+# Hessian, score alone).
+_LSCV_NUMBA = {
+    "gauss": (lscv_numba_gauss, lscv_score_numba_gauss),
+    "epan": (lscv_numba_epan, lscv_score_numba_epan),
+    "unif": (lscv_numba_unif, lscv_score_numba_unif),
+    "biweight": (lscv_numba_biweight, lscv_score_numba_biweight),
+    "triweight": (lscv_numba_triweight, lscv_score_numba_triweight),
+    "cosine": (lscv_numba_cosine, lscv_score_numba_cosine),
+}
 
 
 @overload
@@ -230,9 +206,10 @@ def kde_bandwidth(
         )
 
     x_opt, _ = _subsample(x_arr, None, max_n, np.random.default_rng(seed))
+    lscv, lscv_score = _LSCV_NUMBA[kernel]
     search = _univariate_search(
-        lambda h: _lscv_numba_wrapper(x_opt, h, kernel),
-        lambda h: _lscv_score_numba_wrapper(x_opt, h, kernel),
+        lambda h: lscv(x_opt, h),
+        lambda h: lscv_score(x_opt, h),
         x_opt,
         _silverman_h(x_opt, kernel) if h0 is None else h0,
         kernel,

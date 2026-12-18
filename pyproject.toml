@@ -5,7 +5,7 @@ build-backend = "uv_build"
 [project]
 name = "hbw"
 version = "0.6.1"
-description = "Fast kernel bandwidth selection via analytic Hessian Newton optimization"
+description = "Fast cross-validated bandwidth selection in Python for kernel density estimation and Nadaraya-Watson regression"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -35,6 +35,7 @@ Homepage = "https://github.com/finite-sample/hbw"
 Documentation = "https://finite-sample.github.io/hbw"
 Repository = "https://github.com/finite-sample/hbw"
 Issues = "https://github.com/finite-sample/hbw/issues"
+Changelog = "https://github.com/finite-sample/hbw/blob/main/CHANGELOG.md"
 
 [tool.uv.build-backend]
 module-name = "hbw"

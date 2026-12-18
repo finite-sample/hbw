@@ -319,42 +319,16 @@ def loocv_mse(
     return loss, grad, hess
 
 
-def _loocv_numba_wrapper(
-    x: NDArray[Any], y: NDArray[Any], h: float, kernel: str
-) -> tuple[float, float, float]:
-    """Wrap numba functions to match numpy API signature."""
-    if kernel == "gauss":
-        return loocv_numba_gauss(x, y, h)
-    if kernel == "epan":
-        return loocv_numba_epan(x, y, h)
-    if kernel == "unif":
-        return loocv_numba_unif(x, y, h)
-    if kernel == "biweight":
-        return loocv_numba_biweight(x, y, h)
-    if kernel == "triweight":
-        return loocv_numba_triweight(x, y, h)
-    if kernel == "cosine":
-        return loocv_numba_cosine(x, y, h)
-    raise ValueError(f"Numba not available for kernel {kernel!r}")
-
-
-def _loocv_score_numba_wrapper(
-    x: NDArray[Any], y: NDArray[Any], h: float, kernel: str
-) -> float:
-    """Wrap numba score functions to match numpy API signature."""
-    if kernel == "gauss":
-        return loocv_score_numba_gauss(x, y, h)
-    if kernel == "epan":
-        return loocv_score_numba_epan(x, y, h)
-    if kernel == "unif":
-        return loocv_score_numba_unif(x, y, h)
-    if kernel == "biweight":
-        return loocv_score_numba_biweight(x, y, h)
-    if kernel == "triweight":
-        return loocv_score_numba_triweight(x, y, h)
-    if kernel == "cosine":
-        return loocv_score_numba_cosine(x, y, h)
-    raise ValueError(f"Numba not available for kernel {kernel!r}")
+# The compiled LOOCV objective for each kernel: (loss with gradient and
+# Hessian, loss alone).
+_LOOCV_NUMBA = {
+    "gauss": (loocv_numba_gauss, loocv_score_numba_gauss),
+    "epan": (loocv_numba_epan, loocv_score_numba_epan),
+    "unif": (loocv_numba_unif, loocv_score_numba_unif),
+    "biweight": (loocv_numba_biweight, loocv_score_numba_biweight),
+    "triweight": (loocv_numba_triweight, loocv_score_numba_triweight),
+    "cosine": (loocv_numba_cosine, loocv_score_numba_cosine),
+}
 
 
 @overload
@@ -435,9 +409,10 @@ def nw_bandwidth(
     if kernel == "unif":
         search = _uniform_nw_bandwidth(x_opt, response, h0)
     else:
+        objective, objective_score = _LOOCV_NUMBA[kernel]
         search = _univariate_search(
-            lambda h: _loocv_numba_wrapper(x_opt, response, h, kernel),
-            lambda h: _loocv_score_numba_wrapper(x_opt, response, h, kernel),
+            lambda h: objective(x_opt, response, h),
+            lambda h: objective_score(x_opt, response, h),
             x_opt,
             _silverman_h(x_opt, kernel) if h0 is None else h0,
             kernel,

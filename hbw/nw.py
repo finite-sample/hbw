@@ -409,10 +409,10 @@ def nw_bandwidth(
     if kernel == "unif":
         search = _uniform_nw_bandwidth(x_opt, response, h0)
     else:
-        loocv, loocv_score = _LOOCV_NUMBA[kernel]
+        objective, objective_score = _LOOCV_NUMBA[kernel]
         search = _univariate_search(
-            lambda h: loocv(x_opt, response, h),
-            lambda h: loocv_score(x_opt, response, h),
+            lambda h: objective(x_opt, response, h),
+            lambda h: objective_score(x_opt, response, h),
             x_opt,
             _silverman_h(x_opt, kernel) if h0 is None else h0,
             kernel,

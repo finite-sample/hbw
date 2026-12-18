@@ -206,10 +206,10 @@ def kde_bandwidth(
         )
 
     x_opt, _ = _subsample(x_arr, None, max_n, np.random.default_rng(seed))
-    lscv, lscv_score = _LSCV_NUMBA[kernel]
+    objective, objective_score = _LSCV_NUMBA[kernel]
     search = _univariate_search(
-        lambda h: lscv(x_opt, h),
-        lambda h: lscv_score(x_opt, h),
+        lambda h: objective(x_opt, h),
+        lambda h: objective_score(x_opt, h),
         x_opt,
         _silverman_h(x_opt, kernel) if h0 is None else h0,
         kernel,

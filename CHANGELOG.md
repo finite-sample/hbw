@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+### Fixed
+
+- Gaussian regression now measures each weight relative to the closest
+  eligible observation. With narrow bandwidths or isolated observations,
+  predictions could previously revert to the overall mean and cross-validation
+  could use zero as the prediction. This fix applies to predictions, bandwidth
+  selection and the derivatives of the leave-one-out error in one or more
+  dimensions.
+
 ## [0.6.1] - 2026-11-20
 
 ### Fixed

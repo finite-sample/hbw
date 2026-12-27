@@ -6,7 +6,7 @@ from typing import Any, Literal, cast, overload
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from ._kernels import _KERNELS, _SQRT_2PI
+from ._kernels import _KERNELS
 from ._numba_nw import (
     loocv_mv_numba_gauss,
     loocv_numba_biweight,
@@ -33,21 +33,43 @@ from ._uniform_nw import _uniform_nw_bandwidth
 from .result import BandwidthResult, _Search, _selection
 
 
+def _gaussian_weights(
+    u: NDArray[Any], *, leave_one_out: bool = False
+) -> tuple[NDArray[Any], NDArray[Any]]:
+    """Return relative Gaussian weights and excess squared distances."""
+    # The largest eligible weight cancels in the regression ratio. Dividing
+    # by it before exponentiation keeps a neighbor even in a very sparse tail.
+    r = np.einsum("ijk,ijk->ij", u, u) if u.ndim == 3 else np.square(u)
+    if leave_one_out:
+        if len(r) < 2:
+            msg = "Gaussian leave-one-out regression requires at least two rows"
+            raise ValueError(msg)
+        np.fill_diagonal(r, np.inf)
+    r -= r.min(axis=-1, keepdims=True)
+    w = np.exp(-0.5 * r)
+    if leave_one_out:
+        # A held-out row contributes zero to derivatives as well (avoid 0 * inf).
+        np.fill_diagonal(r, 0.0)
+    return w, r
+
+
 def _nw_weights(
     u: NDArray[Any],
     h: float,
     kernel: str,
+    *,
+    leave_one_out: bool = False,
 ) -> tuple[NDArray[Any], NDArray[Any], NDArray[Any]]:
-    """Return weights w, w', w'' for Nadaraya-Watson.
+    """Return regression weights and their first two bandwidth derivatives.
 
-    With u = delta/h the weight is w(h) = K(u)/h, so that
-    w' = -(K + u K')/h^2 and w'' = (2K + 4u K' + u^2 K'')/h^3.
+    Gaussian weights are relative to the nearest eligible point. With
+    r = (distance² - minimum distance²) / h², dr/dh = -2r/h. The compact
+    kernels use their ordinary density weights K(u)/h.
     """
     if kernel == "gauss":
-        base = np.exp(-0.5 * u * u) / (h * _SQRT_2PI)
-        w1 = base * (u * u - 1) / h
-        w2 = base * (u**4 - 5 * u * u + 2) / (h * h)
-        return base, w1, w2
+        w, r = _gaussian_weights(u, leave_one_out=leave_one_out)
+        w1 = w * r / h
+        return w, w1, w1 * (r - 3.0) / h
     if kernel == "epan":
         mask = np.abs(u) <= 1
         w = np.zeros_like(u, dtype=float)
@@ -138,7 +160,7 @@ def loocv_mse_score(
         float: LOOCV MSE score.
     """
     if kernel == "gauss":
-        base = np.exp(-0.5 * ((x[:, None] - x[None, :]) / h) ** 2) / (h * _SQRT_2PI)
+        base, _ = _gaussian_weights((x[:, None] - x[None, :]) / h, leave_one_out=True)
     elif kernel == "epan":
         u = (x[:, None] - x[None, :]) / h
         mask = np.abs(u) <= 1
@@ -182,9 +204,8 @@ def _nw_weights_grad(
 ) -> tuple[NDArray[Any], NDArray[Any]]:
     """Return weights w, w' for Nadaraya-Watson (no second derivative)."""
     if kernel == "gauss":
-        base = np.exp(-0.5 * u * u) / (h * _SQRT_2PI)
-        w1 = base * (u * u - 1) / h
-        return base, w1
+        w, r = _gaussian_weights(u, leave_one_out=True)
+        return w, w * r / h
     if kernel == "epan":
         mask = np.abs(u) <= 1
         w = np.zeros_like(u, dtype=float)
@@ -294,7 +315,7 @@ def loocv_mse(
     """
     n = len(x)
     u = (x[:, None] - x[None, :]) / h
-    w, w1, w2 = _nw_weights(u, h, kernel)
+    w, w1, w2 = _nw_weights(u, h, kernel, leave_one_out=True)
     np.fill_diagonal(w, 0.0)
     np.fill_diagonal(w1, 0.0)
     np.fill_diagonal(w2, 0.0)
@@ -442,6 +463,9 @@ def loocv_mse_mv(
         tuple[float, float, float]: (loss, gradient, hessian) of the LOOCV MSE
             objective.
     """
+    if kernel == "gauss":
+        # The isotropic product is one Gaussian in squared Euclidean distance.
+        return loocv_mse(data, y, h)
     K, Kp, Kpp, _, _, _ = _KERNELS[kernel]
     n, d = data.shape
 
@@ -594,6 +618,9 @@ def nw_predict(
     K, _, _, _, _, _ = _KERNELS[kernel]
 
     u = (x_te[:, None] - x_tr[None, :]) / h
+    if kernel == "gauss":
+        w, _ = _gaussian_weights(u)
+        return (w @ y_tr) / w.sum(axis=1)
     w = K(u)
 
     w_sum = w.sum(axis=1)
@@ -677,6 +704,9 @@ def nw_predict_mv(
     K, _, _, _, _, _ = _KERNELS[kernel]
 
     U = (data_te[:, None, :] - data_tr[None, :, :]) / h
+    if kernel == "gauss":
+        w, _ = _gaussian_weights(U)
+        return (w @ y_tr) / w.sum(axis=1)
     K_vals = K(U)
     w = np.prod(K_vals, axis=2)
 

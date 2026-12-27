@@ -1,0 +1,93 @@
+"""Compare Gaussian regression against independent normalized weights."""
+
+import numpy as np
+import pytest
+from scipy.special import softmax
+
+from hbw import (
+    loocv_mse,
+    loocv_mse_grad,
+    loocv_mse_mv,
+    loocv_mse_score,
+    nw_predict,
+    nw_predict_mv,
+)
+from hbw._numba_nw import (
+    loocv_mv_numba_gauss,
+    loocv_numba_gauss,
+    loocv_score_mv_numba_gauss,
+    loocv_score_numba_gauss,
+)
+
+
+def test_prediction_inside_gap():
+    x = np.arange(4.0)
+    y = np.array([0.0, 10.0, 10.0, 0.0])
+    for h in (0.1, 0.01):
+        np.testing.assert_allclose(nw_predict(x, y, [1.5], h), [10.0])
+        np.testing.assert_allclose(
+            nw_predict_mv(np.column_stack([x, x]), y, [[1.5, 1.5]], h), [10.0]
+        )
+
+
+@pytest.mark.parametrize(
+    ("y", "expected"),
+    [
+        ([0.0, 10.0, 10.0, 0.0], 62.5),
+        ([10.0, 20.0, 20.0, 10.0], 62.5),
+        ([10.0, 10.0, 10.0, 10.0], 0.0),
+    ],
+)
+def test_leave_one_out_at_small_bandwidth(y, expected):
+    x = np.arange(4.0)
+    y = np.array(y)
+    h = 0.01
+    xy = np.column_stack([x, x])
+    for fn, data in (
+        (loocv_mse, x),
+        (loocv_numba_gauss, x),
+        (loocv_mse_mv, xy),
+        (loocv_mv_numba_gauss, xy),
+    ):
+        np.testing.assert_allclose(fn(data, y, h), [expected, 0, 0], atol=1e-12)
+    np.testing.assert_allclose(loocv_mse_grad(x, y, h), [expected, 0])
+    assert loocv_mse_score(x, y, h) == pytest.approx(expected)
+    assert loocv_score_numba_gauss(x, y, h) == pytest.approx(expected)
+    assert loocv_score_mv_numba_gauss(xy, y, h) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("distance", [24.0, 42.0])
+@pytest.mark.parametrize("ndim", [1, 2])
+def test_derivatives_for_isolated_points(distance, ndim):
+    # At the isolated point, the two closest observations have comparable
+    # relative weights. Their absolute weights or their cubes underflow.
+    x = np.array([0.0, 0.01, 0.02, distance])
+    y = np.array([1.0, 3.0, 0.0, 4.0])
+    data = x[:, None]
+    if ndim == 2:
+        data = np.column_stack([x, x / 3])
+    d2 = ((data[:, None, :] - data[None, :, :]) ** 2).sum(axis=2)
+
+    def loss(h):
+        logits = -0.5 * d2 / h**2
+        np.fill_diagonal(logits, -np.inf)
+        return np.mean((softmax(logits, axis=1) @ y - y) ** 2)
+
+    eps = 0.001
+    below, score, above = (loss(h) for h in (1.0 - eps, 1.0, 1.0 + eps))
+    grad = (above - below) / (2 * eps)
+    hess = (above - 2 * score + below) / eps**2
+    expected = [score, grad, hess]
+    opts = {"rtol": 1e-5, "atol": 1e-6}
+    point = softmax(-0.5 * d2[-1, :-1]) @ y[:-1]
+    np.testing.assert_allclose(nw_predict_mv(data[:-1], y[:-1], data[-1:], 1), [point])
+    if ndim == 1:
+        np.testing.assert_allclose(nw_predict(x[:-1], y[:-1], x[-1:], 1), [point])
+        np.testing.assert_allclose(loocv_mse(x, y, 1.0), expected, **opts)
+        np.testing.assert_allclose(loocv_mse_grad(x, y, 1.0), expected[:2], **opts)
+        np.testing.assert_allclose(loocv_numba_gauss(x, y, 1.0), expected, **opts)
+        assert loocv_mse_score(x, y, 1.0) == pytest.approx(score)
+        assert loocv_score_numba_gauss(x, y, 1.0) == pytest.approx(score)
+    np.testing.assert_allclose(loocv_mse_mv(data, y, 1.0), expected, **opts)
+    np.testing.assert_allclose(loocv_mv_numba_gauss(data, y, 1.0), expected, **opts)
+    assert loocv_score_mv_numba_gauss(data, y, 1.0) == pytest.approx(score)

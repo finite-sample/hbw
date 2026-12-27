@@ -12,73 +12,71 @@ import numba
 import numpy as np
 from numpy.typing import NDArray
 
-_SQRT_2PI = math.sqrt(2 * math.pi)
 _PI = math.pi
 _PI_4 = _PI / 4
 _PI_2 = _PI / 2
 
 
+@numba.njit(fastmath=True)
+def _gaussian_distances(x: NDArray, j: int, distances: NDArray) -> float:
+    """Store squared distances, excluding the held-out point from the minimum."""
+    nearest = math.inf
+    for i in range(len(x)):
+        if i == j:
+            continue
+        if x.ndim == 1:
+            dist = (x[j] - x[i]) ** 2
+        else:
+            dist = 0.0
+            for k in range(x.shape[1]):
+                dist += (x[j, k] - x[i, k]) ** 2
+        distances[i] = dist
+        nearest = min(nearest, dist)
+    return nearest
+
+
 @numba.njit(fastmath=True, parallel=True)
 def loocv_numba_gauss(x: NDArray, y: NDArray, h: float) -> tuple[float, float, float]:
-    """Fused-loop LOOCV-MSE score, gradient, Hessian for Gaussian kernel."""
+    """Gaussian leave-one-out loss and derivatives, for vectors or matrices."""
     n = len(x)
+    if n < 2:
+        raise ValueError("Gaussian leave-one-out regression requires at least two rows")
     inv_h = 1.0 / h
-    h2 = h * h
     n_threads = numba.get_num_threads()
-
     local_loss = np.zeros(n_threads)
     local_grad = np.zeros(n_threads)
     local_hess = np.zeros(n_threads)
 
     for j in numba.prange(n):
         tid = numba.get_thread_id()
-        num = 0.0
-        den = 0.0
-        num_p = 0.0
-        den_p = 0.0
-        num_pp = 0.0
-        den_pp = 0.0
+        distances = np.empty(n)
+        nearest = _gaussian_distances(x, j, distances)
+        num = den = num_p = den_p = num_pp = den_pp = 0.0
 
+        # Dividing by the closest neighbor's weight cancels in the ratio.
+        # Accumulate h*w' and h²*w'' for these relative weights.
         for i in range(n):
             if i == j:
                 continue
-
-            u = (x[j] - x[i]) * inv_h
-            u2 = u * u
-
-            exp_val = math.exp(-0.5 * u2)
-            w = exp_val / (_SQRT_2PI * h)
-            wp = w * (u2 - 1.0) / h
-            wpp = w * (u2 * u2 - 5.0 * u2 + 2.0) / h2
-
-            yi = y[i]
-            num += w * yi
+            r = (distances[i] - nearest) * inv_h * inv_h
+            w = math.exp(-0.5 * r)
+            wp = w * r
+            wpp = wp * (r - 3.0)
+            num += w * y[i]
             den += w
-            num_p += wp * yi
+            num_p += wp * y[i]
             den_p += wp
-            num_pp += wpp * yi
+            num_pp += wpp * y[i]
             den_pp += wpp
 
-        # The loss must be accumulated even when every weight underflowed
-        # (den == 0, m = 0), or h -> 0 reports a loss of 0 and looks optimal.
-        # The derivatives of m are undefined there, so they contribute nothing.
-        if den > 0:
-            m = num / den
-            den2 = den * den
-
-            mp = (num_p * den - num * den_p) / den2
-
-            mpp_num = (num_pp * den - num * den_pp) * den - 2.0 * (
-                num_p * den - num * den_p
-            ) * den_p
-            mpp = mpp_num / (den2 * den)
-
-            resid = y[j] - m
-            local_loss[tid] += resid * resid
-            local_grad[tid] += -2.0 * resid * mp
-            local_hess[tid] += 2.0 * (mp * mp - resid * mpp)
-        else:
-            local_loss[tid] += y[j] * y[j]
+        m = num / den
+        scaled_prime = (num_p - m * den_p) / den
+        mp = scaled_prime * inv_h
+        mpp = (num_pp - m * den_pp - 2 * scaled_prime * den_p) / den * inv_h * inv_h
+        resid = y[j] - m
+        local_loss[tid] += resid * resid
+        local_grad[tid] += -2.0 * resid * mp
+        local_hess[tid] += 2.0 * (mp * mp - resid * mpp)
 
     inv_n = 1.0 / n
     return local_loss.sum() * inv_n, local_grad.sum() * inv_n, local_hess.sum() * inv_n
@@ -86,42 +84,45 @@ def loocv_numba_gauss(x: NDArray, y: NDArray, h: float) -> tuple[float, float, f
 
 @numba.njit(fastmath=True, parallel=True)
 def loocv_score_numba_gauss(x: NDArray, y: NDArray, h: float) -> float:
-    """Compute LOOCV-MSE score only (for Armijo backtracking) - Gaussian kernel."""
+    """Compute Gaussian leave-one-out loss alone for Armijo backtracking."""
     n = len(x)
+    if n < 2:
+        raise ValueError("Gaussian leave-one-out regression requires at least two rows")
     inv_h = 1.0 / h
-    n_threads = numba.get_num_threads()
-
-    local_loss = np.zeros(n_threads)
-
+    local_loss = np.zeros(numba.get_num_threads())
     for j in numba.prange(n):
         tid = numba.get_thread_id()
-        num = 0.0
-        den = 0.0
-
+        distances = np.empty(n)
+        nearest = _gaussian_distances(x, j, distances)
+        num = den = 0.0
         for i in range(n):
             if i == j:
                 continue
-
-            u = (x[j] - x[i]) * inv_h
-            exp_val = math.exp(-0.5 * u * u)
-            w = exp_val / (_SQRT_2PI * h)
-
+            r = (distances[i] - nearest) * inv_h * inv_h
+            w = math.exp(-0.5 * r)
             num += w * y[i]
             den += w
-
-        # den == 0 means every weight underflowed; the NumPy reference then
-        # yields m = 0. Skipping the point instead would report a loss of 0
-        # and make h -> 0 look like a global minimum.
-        m = num / den if den > 0 else 0.0
-        resid = y[j] - m
+        resid = y[j] - num / den
         local_loss[tid] += resid * resid
 
     return local_loss.sum() / n
 
 
-# Each kernel (and the multivariate Gaussian) is a separate njit function so
-# numba can specialize it; the copies below repeat the Gaussian versions above
-# on purpose.
+# A product of Gaussians uses the same relative weights in squared Euclidean
+# distance. Numba specializes the compiled loops for 1-D and 2-D inputs.
+def loocv_mv_numba_gauss(
+    data: NDArray, y: NDArray, h: float
+) -> tuple[float, float, float]:
+    """Compute the Gaussian product kernel loss and derivatives."""
+    return loocv_numba_gauss(data, y, h)
+
+
+def loocv_score_mv_numba_gauss(data: NDArray, y: NDArray, h: float) -> float:
+    """Compute the Gaussian product kernel loss for Armijo backtracking."""
+    return loocv_score_numba_gauss(data, y, h)
+
+
+# Keep separate compiled loops for each compact kernel.
 # jscpd:ignore-start
 @numba.njit(fastmath=True, parallel=True)
 def loocv_numba_epan(x: NDArray, y: NDArray, h: float) -> tuple[float, float, float]:
@@ -661,126 +662,6 @@ def loocv_score_numba_cosine(x: NDArray, y: NDArray, h: float) -> float:
                 w = k / h
                 num += w * y[i]
                 den += w
-
-        # den == 0 means every weight underflowed; the NumPy reference then
-        # yields m = 0. Skipping the point instead would report a loss of 0
-        # and make h -> 0 look like a global minimum.
-        m = num / den if den > 0 else 0.0
-        resid = y[j] - m
-        local_loss[tid] += resid * resid
-
-    return local_loss.sum() / n
-
-
-@numba.njit(fastmath=True, parallel=True)
-def loocv_mv_numba_gauss(
-    data: NDArray, y: NDArray, h: float
-) -> tuple[float, float, float]:
-    """Compute multivariate LOOCV-MSE for Gaussian product kernel using fused loop."""
-    n, d = data.shape
-    inv_h = 1.0 / h
-    h_d = h**d
-    n_threads = numba.get_num_threads()
-
-    local_loss = np.zeros(n_threads)
-    local_grad = np.zeros(n_threads)
-    local_hess = np.zeros(n_threads)
-
-    for j in numba.prange(n):
-        tid = numba.get_thread_id()
-        num = 0.0
-        den = 0.0
-        num_p = 0.0
-        den_p = 0.0
-        num_pp = 0.0
-        den_pp = 0.0
-
-        for i in range(n):
-            if i == j:
-                continue
-
-            prod_k = 1.0
-            sum_ratio = 0.0
-            sum_d2 = 0.0
-
-            for dim in range(d):
-                u = (data[j, dim] - data[i, dim]) * inv_h
-                u2 = u * u
-                k = math.exp(-0.5 * u2) / _SQRT_2PI
-                prod_k *= k
-
-                if k > 0:
-                    r = -u
-                    sum_ratio += u * r
-                    sum_d2 += u2 * (u2 - 1.0 - r * r)
-
-            w = prod_k / h_d
-            wp = -(w / h) * (d + sum_ratio)
-            wpp = (w / (h * h)) * (
-                (d + 1) * d + 2.0 * (d + 1) * sum_ratio + sum_ratio * sum_ratio + sum_d2
-            )
-
-            yi = y[i]
-            num += w * yi
-            den += w
-            num_p += wp * yi
-            den_p += wp
-            num_pp += wpp * yi
-            den_pp += wpp
-
-        # The loss must be accumulated even when every weight underflowed
-        # (den == 0, m = 0), or h -> 0 reports a loss of 0 and looks optimal.
-        # The derivatives of m are undefined there, so they contribute nothing.
-        if den > 0:
-            m = num / den
-            den2 = den * den
-
-            mp = (num_p * den - num * den_p) / den2
-
-            mpp_num = (num_pp * den - num * den_pp) * den - 2.0 * (
-                num_p * den - num * den_p
-            ) * den_p
-            mpp = mpp_num / (den2 * den)
-
-            resid = y[j] - m
-            local_loss[tid] += resid * resid
-            local_grad[tid] += -2.0 * resid * mp
-            local_hess[tid] += 2.0 * (mp * mp - resid * mpp)
-        else:
-            local_loss[tid] += y[j] * y[j]
-
-    inv_n = 1.0 / n
-    return local_loss.sum() * inv_n, local_grad.sum() * inv_n, local_hess.sum() * inv_n
-
-
-@numba.njit(fastmath=True, parallel=True)
-def loocv_score_mv_numba_gauss(data: NDArray, y: NDArray, h: float) -> float:
-    """Compute multivariate LOOCV-MSE score only (Armijo backtracking) - Gaussian."""
-    n, d = data.shape
-    inv_h = 1.0 / h
-    h_d = h**d
-    n_threads = numba.get_num_threads()
-
-    local_loss = np.zeros(n_threads)
-
-    for j in numba.prange(n):
-        tid = numba.get_thread_id()
-        num = 0.0
-        den = 0.0
-
-        for i in range(n):
-            if i == j:
-                continue
-
-            prod_k = 1.0
-            for dim in range(d):
-                u = (data[j, dim] - data[i, dim]) * inv_h
-                k = math.exp(-0.5 * u * u) / _SQRT_2PI
-                prod_k *= k
-
-            w = prod_k / h_d
-            num += w * y[i]
-            den += w
 
         # den == 0 means every weight underflowed; the NumPy reference then
         # yields m = 0. Skipping the point instead would report a loss of 0

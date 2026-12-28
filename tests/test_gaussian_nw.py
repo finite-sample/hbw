@@ -157,3 +157,19 @@ def test_infinite_distance_has_zero_weight():
     for data in (x, x[:, None]):
         np.testing.assert_allclose(loocv_numba_gauss(data, y, 1.0), expected)
         assert loocv_score_numba_gauss(data, y, 1.0) == pytest.approx(expected[0])
+
+
+def test_tie_across_zero():
+    x = np.array([-1.0, 4.0, 9.0])
+    y = np.array([0.0, 0.0, 1.0])
+    h = 3 * 2.0**-30
+    for data in (x, x[:, None]):
+        assert loocv_numba_gauss(data, y, h)[0] == pytest.approx(5 / 12)
+        assert loocv_score_numba_gauss(data, y, h) == pytest.approx(5 / 12)
+
+
+def test_normalize_before_averaging():
+    x = np.zeros(2)
+    y = np.full(2, 1e308)
+    np.testing.assert_allclose(nw_predict(x, y, [0.0], 1.0), [1e308])
+    np.testing.assert_allclose(nw_predict_mv(x[:, None], y, [[0.0]], 1.0), [1e308])

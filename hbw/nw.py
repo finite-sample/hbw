@@ -640,7 +640,8 @@ def nw_predict(
     u = (x_te[:, None] - x_tr[None, :]) / h
     if kernel == "gauss":
         w, _ = _gaussian_weights(u)
-        return (w @ y_tr) / w.sum(axis=1)
+        w /= w.sum(axis=1, keepdims=True)
+        return w @ y_tr
     w = K(u)
 
     w_sum = w.sum(axis=1)
@@ -726,7 +727,8 @@ def nw_predict_mv(
     U = (data_te[:, None, :] - data_tr[None, :, :]) / h
     if kernel == "gauss":
         w, _ = _gaussian_weights(U)
-        return (w @ y_tr) / w.sum(axis=1)
+        w /= w.sum(axis=1, keepdims=True)
+        return w @ y_tr
     K_vals = K(U)
     w = np.prod(K_vals, axis=2)
 

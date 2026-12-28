@@ -22,6 +22,9 @@ def _scaled_gap(a: float, b: float, h: float) -> float:
     """Preserve adjacent integers even when their absolute levels exceed 2**53."""
     if (a < 0) != (b < 0):
         # Opposite signs can overflow integer subtraction.
+        gap = float(a) - float(b)
+        if math.isfinite(gap):
+            return gap / h
         return float(a) / h - float(b) / h
     return (max(a, b) - min(a, b)) / h
 

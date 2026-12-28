@@ -10,11 +10,21 @@ import math
 
 import numba
 import numpy as np
+from numba.extending import register_jitable
 from numpy.typing import NDArray
 
 _PI = math.pi
 _PI_4 = _PI / 4
 _PI_2 = _PI / 2
+
+
+@register_jitable
+def gaussian_scale(h: float) -> tuple[float, float]:
+    """Split h so a common power of two scales distances before summing."""
+    # Dividing by h directly can break an exact tie such as (3, 4) and
+    # (5, 0). Apply the remaining factor after subtracting the nearest norm.
+    scale = math.ldexp(1.0, min(math.frexp(h)[1], 1023))
+    return scale, (scale / h) ** 2
 
 
 @numba.njit(inline="always")
@@ -87,10 +97,11 @@ def loocv_numba_gauss(x: NDArray, y: NDArray, h: float) -> tuple[float, float, f
     local_grad = np.zeros(n_threads)
     local_hess = np.zeros(n_threads)
 
+    scale, factor = gaussian_scale(h)
     for j in numba.prange(n):
         tid = numba.get_thread_id()
         distances = np.empty(n)
-        nearest, index = _gaussian_distances(x, j, h, distances)
+        nearest, index = _gaussian_distances(x, j, scale, distances)
         reference = float(y[index])
         num = den = num_p = den_p = num_pp = den_pp = 0.0
 
@@ -99,7 +110,7 @@ def loocv_numba_gauss(x: NDArray, y: NDArray, h: float) -> tuple[float, float, f
         for i in range(n):
             if i == j:
                 continue
-            r = distances[i] - nearest
+            r = (distances[i] - nearest) * factor
             w = math.exp(-0.5 * r)
             if w == 0.0:
                 continue
@@ -134,16 +145,17 @@ def loocv_score_numba_gauss(x: NDArray, y: NDArray, h: float) -> float:
     if n < 2:
         raise ValueError("Gaussian leave-one-out regression requires at least two rows")
     local_loss = np.zeros(numba.get_num_threads())
+    scale, factor = gaussian_scale(h)
     for j in numba.prange(n):
         tid = numba.get_thread_id()
         distances = np.empty(n)
-        nearest, index = _gaussian_distances(x, j, h, distances)
+        nearest, index = _gaussian_distances(x, j, scale, distances)
         reference = float(y[index])
         num = den = 0.0
         for i in range(n):
             if i == j:
                 continue
-            r = distances[i] - nearest
+            r = (distances[i] - nearest) * factor
             w = math.exp(-0.5 * r)
             if w != 0.0:
                 num += w * (float(y[i]) - reference)

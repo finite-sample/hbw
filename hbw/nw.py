@@ -8,6 +8,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from ._kernels import _KERNELS
 from ._numba_nw import (
+    gaussian_scale,
     loocv_mv_numba_gauss,
     loocv_numba_biweight,
     loocv_numba_cosine,
@@ -54,7 +55,7 @@ def _gaussian_gaps(a: NDArray[Any], b: NDArray[Any], h: float) -> NDArray[Any]:
 
 
 def _gaussian_weights(
-    u: NDArray[Any], *, leave_one_out: bool = False
+    u: NDArray[Any], *, leave_one_out: bool = False, factor: float = 1.0
 ) -> tuple[NDArray[Any], NDArray[Any]]:
     """Return relative Gaussian weights and excess squared distances."""
     # The largest eligible weight cancels in the regression ratio. Dividing
@@ -87,6 +88,8 @@ def _gaussian_weights(
     if leave_one_out:
         np.fill_diagonal(r, np.inf)
     r -= r.min(axis=-1, keepdims=True)
+    with np.errstate(over="ignore"):
+        r *= factor
     w = np.exp(-0.5 * r)
     # Held-out and infinitely distant points make no derivative contribution.
     r[w == 0] = 0.0
@@ -97,8 +100,9 @@ def _gaussian_cv(
     x: NDArray[Any], y: NDArray[Any], h: float, order: int
 ) -> tuple[float, float, float]:
     """Return the loss and requested bandwidth derivatives for Gaussian weights."""
-    u = _gaussian_gaps(x[:, None], x[None, :], h)
-    w, r = _gaussian_weights(u, leave_one_out=True)
+    scale, factor = gaussian_scale(h)
+    u = _gaussian_gaps(x[:, None], x[None, :], scale)
+    w, r = _gaussian_weights(u, leave_one_out=True, factor=factor)
     # A distant held-out response can dwarf differences between its
     # neighbors. Center at an eligible neighbor instead.
     reference = y[w.argmax(axis=1)].astype(float)
@@ -690,8 +694,9 @@ def nw_predict(
     K, _, _, _, _, _ = _KERNELS[kernel]
 
     if kernel == "gauss":
-        u = _gaussian_gaps(x_te[:, None], x_tr[None, :], h)
-        w, _ = _gaussian_weights(u)
+        scale, factor = gaussian_scale(h)
+        u = _gaussian_gaps(x_te[:, None], x_tr[None, :], scale)
+        w, _ = _gaussian_weights(u, factor=factor)
         w /= w.sum(axis=1, keepdims=True)
         return w @ y_tr
     u = (x_te[:, None] - x_tr[None, :]) / h
@@ -778,8 +783,9 @@ def nw_predict_mv(
     K, _, _, _, _, _ = _KERNELS[kernel]
 
     if kernel == "gauss":
-        U = _gaussian_gaps(data_te[:, None, :], data_tr[None, :, :], h)
-        w, _ = _gaussian_weights(U)
+        scale, factor = gaussian_scale(h)
+        U = _gaussian_gaps(data_te[:, None, :], data_tr[None, :, :], scale)
+        w, _ = _gaussian_weights(U, factor=factor)
         w /= w.sum(axis=1, keepdims=True)
         return w @ y_tr
     U = (data_te[:, None, :] - data_tr[None, :, :]) / h

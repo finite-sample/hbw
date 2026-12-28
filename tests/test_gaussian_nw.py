@@ -251,3 +251,15 @@ def test_divide_by_bandwidth_after_canceling_moments():
             np.testing.assert_allclose(fn(x, y, h), [loss, 0, 0])
         for fn in (loocv_mse_mv, loocv_mv_numba_gauss):
             np.testing.assert_allclose(fn(x[:, None], y, h), [loss, 0, 0])
+
+
+def test_equal_norms_are_tied_before_bandwidth_scaling():
+    points = np.array([[3.0, 4.0], [5.0, 0.0], [0.0, 0.0]])
+    y = np.array([0.0, 1.0, 0.0])
+    h = 3 * 2.0**-30
+    for order in ([0, 1, 2], [1, 0, 2]):
+        a, b = points[order], y[order]
+        np.testing.assert_allclose(nw_predict_mv(a[:2], b[:2], a[2:], h), [0.5])
+        for fn in (loocv_mse_mv, loocv_mv_numba_gauss):
+            np.testing.assert_allclose(fn(a, b, h), [0.75, 0.0, 0.0])
+        assert loocv_score_mv_numba_gauss(a, b, h) == pytest.approx(0.75)

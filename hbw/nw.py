@@ -8,6 +8,8 @@ from numpy.typing import ArrayLike, NDArray
 
 from ._kernels import _KERNELS
 from ._numba_nw import (
+    _EXACT_THRESHOLD,
+    exact_gaussian_row,
     gaussian_scale,
     loocv_mv_numba_gauss,
     loocv_numba_biweight,
@@ -39,10 +41,11 @@ def _gaussian_gaps(a: NDArray[Any], b: NDArray[Any], h: float) -> NDArray[Any]:
     if np.issubdtype(a.dtype, np.integer):
         gap = np.maximum(a, b) - np.minimum(a, b)
         overflow = gap < 0
-        scaled = gap / h
-        if overflow.any():
-            left, right = np.broadcast_arrays(a, b)
-            scaled[overflow] = (left[overflow].astype(float) - right[overflow]) / h
+        with np.errstate(over="ignore"):
+            scaled = gap / h
+            if overflow.any():
+                left, right = np.broadcast_arrays(a, b)
+                scaled[overflow] = (left[overflow].astype(float) - right[overflow]) / h
         return scaled
     with np.errstate(over="ignore"):
         gap = np.subtract(a, b, dtype=float)
@@ -55,7 +58,11 @@ def _gaussian_gaps(a: NDArray[Any], b: NDArray[Any], h: float) -> NDArray[Any]:
 
 
 def _gaussian_weights(
-    u: NDArray[Any], *, leave_one_out: bool = False, factor: float = 1.0
+    u: NDArray[Any],
+    *,
+    leave_one_out: bool = False,
+    factor: float = 1.0,
+    points: tuple[NDArray[Any], NDArray[Any], float] | None = None,
 ) -> tuple[NDArray[Any], NDArray[Any]]:
     """Return relative Gaussian weights and excess squared distances."""
     # The largest eligible weight cancels in the regression ratio. Dividing
@@ -63,6 +70,7 @@ def _gaussian_weights(
     if leave_one_out and len(u) < 2:
         msg = "Gaussian leave-one-out regression requires at least two rows"
         raise ValueError(msg)
+    error = None
     if u.ndim == 3:
         # Keep the Neumaier summation error separate until the common
         # distance cancels, as in the compiled _gaussian_distances.
@@ -78,16 +86,25 @@ def _gaussian_weights(
             np.subtract(np.maximum(r, term), total, out=delta, where=np.isfinite(total))
             error += delta + np.minimum(r, term)
             r = total
-        if leave_one_out:
-            np.fill_diagonal(r, np.inf)
-        r -= r.min(axis=1, keepdims=True)
-        r += error
     else:
         with np.errstate(over="ignore"):
             r = np.square(u)
     if leave_one_out:
         np.fill_diagonal(r, np.inf)
-    r -= r.min(axis=-1, keepdims=True)
+    nearest = r.min(axis=-1, keepdims=True)
+    if points is not None:
+        train, queries, scale = points
+        for j in np.flatnonzero(nearest >= _EXACT_THRESHOLD):
+            exact_gaussian_row(
+                train, queries[j], scale, r[j], int(j) if leave_one_out else -1
+            )
+            nearest[j] = 0.0
+            if error is not None:
+                error[j] = 0.0
+    r -= nearest
+    if error is not None:
+        r += error
+        r -= r.min(axis=-1, keepdims=True)
     with np.errstate(over="ignore"):
         r *= factor
     w = np.exp(-0.5 * r)
@@ -102,7 +119,7 @@ def _gaussian_cv(
     """Return the loss and requested bandwidth derivatives for Gaussian weights."""
     scale, factor = gaussian_scale(h)
     u = _gaussian_gaps(x[:, None], x[None, :], scale)
-    w, r = _gaussian_weights(u, leave_one_out=True, factor=factor)
+    w, r = _gaussian_weights(u, leave_one_out=True, factor=factor, points=(x, x, scale))
     # A distant held-out response can dwarf differences between its
     # neighbors. Center at an eligible neighbor instead.
     reference = y[w.argmax(axis=1)].astype(float)
@@ -696,7 +713,7 @@ def nw_predict(
     if kernel == "gauss":
         scale, factor = gaussian_scale(h)
         u = _gaussian_gaps(x_te[:, None], x_tr[None, :], scale)
-        w, _ = _gaussian_weights(u, factor=factor)
+        w, _ = _gaussian_weights(u, factor=factor, points=(x_tr, x_te, scale))
         w /= w.sum(axis=1, keepdims=True)
         return w @ y_tr
     u = (x_te[:, None] - x_tr[None, :]) / h
@@ -785,7 +802,7 @@ def nw_predict_mv(
     if kernel == "gauss":
         scale, factor = gaussian_scale(h)
         U = _gaussian_gaps(data_te[:, None, :], data_tr[None, :, :], scale)
-        w, _ = _gaussian_weights(U, factor=factor)
+        w, _ = _gaussian_weights(U, factor=factor, points=(data_tr, data_te, scale))
         w /= w.sum(axis=1, keepdims=True)
         return w @ y_tr
     U = (data_te[:, None, :] - data_tr[None, :, :]) / h

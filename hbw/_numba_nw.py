@@ -7,6 +7,7 @@
 # pyright: reportPrivateImportUsage=false
 
 import math
+from fractions import Fraction
 
 import numba
 import numpy as np
@@ -39,6 +40,41 @@ def _scaled_gap(a: float, b: float, h: float) -> float:
     return (max(a, b) - min(a, b)) / h
 
 
+# Once a squared distance loses half the significand to the integer part,
+# rounding a single square can affect the differences used by the kernel.
+_EXACT_THRESHOLD = 2.0**26
+
+
+def exact_gaussian_row(
+    train: NDArray, query: NDArray, scale: float, distances: NDArray, omit: int
+) -> int:
+    """Subtract squared distances exactly before scaling a very remote row."""
+    # Using the original coordinates also recovers gaps that overflowed.
+    target = [Fraction(v) for v in np.atleast_1d(query).tolist()]
+    norms = {}
+    for i, point in enumerate(train.reshape(len(train), -1).tolist()):
+        if i != omit:
+            norms[i] = sum(
+                (a - Fraction(b)) ** 2 for a, b in zip(target, point, strict=True)
+            )
+    index = min(norms, key=norms.__getitem__)
+    unit = Fraction(float(scale)) ** 2
+    for i, norm in norms.items():
+        excess = (norm - norms[index]) / unit
+        # gaussian_scale's remaining multiplier is at least 1/4. Even
+        # then exp(-8192/8) rounds to zero. Avoid converting huge fractions.
+        distances[i] = float(excess) if excess < 8192 else math.inf
+    return index
+
+
+@numba.njit
+def _exact_loo(x: NDArray, j: int, h: float, distances: NDArray) -> int:
+    """Keep the Python callback outside the ordinary compiled loop."""
+    with numba.objmode(index="int64"):
+        index = exact_gaussian_row(x, x[j], h, distances, j)
+    return int(index)
+
+
 @numba.njit
 def _gaussian_distances(
     x: NDArray, j: int, h: float, distances: NDArray
@@ -54,6 +90,8 @@ def _gaussian_distances(
                 distances[i] = d * d
                 if distances[i] < nearest:
                     nearest, index = distances[i], i
+        if nearest >= _EXACT_THRESHOLD:
+            return 0.0, _exact_loo(x, j, h, distances)
         return nearest, index
 
     # Neumaier summation retains the small terms until the nearest total
@@ -77,6 +115,8 @@ def _gaussian_distances(
         distances[i] = dist
         errors[i] = error
         nearest = min(nearest, dist)
+    if nearest >= _EXACT_THRESHOLD:
+        return 0.0, _exact_loo(x, j, h, distances)
     centered_min = math.inf
     for i in range(n):
         if i != j:

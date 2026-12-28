@@ -263,3 +263,40 @@ def test_equal_norms_are_tied_before_bandwidth_scaling():
         for fn in (loocv_mse_mv, loocv_mv_numba_gauss):
             np.testing.assert_allclose(fn(a, b, h), [0.75, 0.0, 0.0])
         assert loocv_score_mv_numba_gauss(a, b, h) == pytest.approx(0.75)
+
+
+@pytest.mark.parametrize("h", [1e-160, 1e-320])
+def test_no_representable_squared_distance(h):
+    x = np.arange(3.0)
+    # At the middle point the endpoints tie. Each endpoint predicts 1.
+    expected = [2 / 3, 0, 0]
+    np.testing.assert_allclose(nw_predict(x, x, [0.5, 3.0], h), [0.5, 2])
+    np.testing.assert_allclose(
+        nw_predict_mv(x[:, None], x, [[0.5], [3.0]], h), [0.5, 2]
+    )
+    with np.errstate(over="raise", invalid="raise"):
+        np.testing.assert_allclose(loocv_mse(x, x, h), expected)
+        np.testing.assert_allclose(loocv_mse(x.astype(int), x, h), expected)
+    np.testing.assert_allclose(loocv_mse_mv(x[:, None], x, h), expected)
+    np.testing.assert_allclose(loocv_mse_grad(x, x, h), expected[:2])
+    assert loocv_mse_score(x, x, h) == pytest.approx(expected[0])
+    for data in (x, x[:, None]):
+        np.testing.assert_allclose(loocv_numba_gauss(data, x, h), expected)
+        assert loocv_score_numba_gauss(data, x, h) == pytest.approx(expected[0])
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ((2**27 + 1, 0, 0), (2**27, 2**14, 1)),
+        ((3 * (2**27 + 3), 4 * (2**27 + 3), 0), (5 * (2**27 + 3), 0, 0)),
+    ],
+)
+def test_rounding_an_individual_square_preserves_ties(a, b):
+    assert sum(v**2 for v in a) == sum(v**2 for v in b)
+    x = np.array([a, b, (0, 0, 0)], dtype=float)
+    y = np.array([0.0, 1.0, 0.0])
+    np.testing.assert_allclose(nw_predict_mv(x[:2], y[:2], x[2:], 1.0), [0.5])
+    for fn in (loocv_mse_mv, loocv_mv_numba_gauss):
+        np.testing.assert_allclose(fn(x, y, 1.0), [0.75, 0.0, 0.0])
+    assert loocv_score_mv_numba_gauss(x, y, 1.0) == pytest.approx(0.75)

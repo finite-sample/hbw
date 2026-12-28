@@ -30,17 +30,21 @@ def _scaled_gap(a: float, b: float, h: float) -> float:
 
 
 @numba.njit
-def _gaussian_distances(x: NDArray, j: int, h: float, distances: NDArray) -> float:
+def _gaussian_distances(
+    x: NDArray, j: int, h: float, distances: NDArray
+) -> tuple[float, int]:
     """Store standardized squared distances, excluding the held-out point."""
     n = len(x)
     nearest = math.inf
+    index = 0
     if x.ndim == 1:
         for i in range(n):
             if i != j:
                 d = _scaled_gap(x[j], x[i], h)
                 distances[i] = d * d
-                nearest = min(nearest, distances[i])
-        return nearest
+                if distances[i] < nearest:
+                    nearest, index = distances[i], i
+        return nearest, index
 
     # Neumaier summation retains the small terms until the nearest total
     # cancels. Rounding the full sum first would make 2**60 and 2**60 + 4
@@ -67,8 +71,9 @@ def _gaussian_distances(x: NDArray, j: int, h: float, distances: NDArray) -> flo
     for i in range(n):
         if i != j:
             distances[i] = (distances[i] - nearest) + errors[i]
-            centered_min = min(centered_min, distances[i])
-    return centered_min
+            if distances[i] < centered_min:
+                centered_min, index = distances[i], i
+    return centered_min, index
 
 
 @numba.njit(parallel=True)
@@ -77,7 +82,6 @@ def loocv_numba_gauss(x: NDArray, y: NDArray, h: float) -> tuple[float, float, f
     n = len(x)
     if n < 2:
         raise ValueError("Gaussian leave-one-out regression requires at least two rows")
-    inv_h = 1.0 / h
     n_threads = numba.get_num_threads()
     local_loss = np.zeros(n_threads)
     local_grad = np.zeros(n_threads)
@@ -86,7 +90,8 @@ def loocv_numba_gauss(x: NDArray, y: NDArray, h: float) -> tuple[float, float, f
     for j in numba.prange(n):
         tid = numba.get_thread_id()
         distances = np.empty(n)
-        nearest = _gaussian_distances(x, j, h, distances)
+        nearest, index = _gaussian_distances(x, j, h, distances)
+        reference = float(y[index])
         num = den = num_p = den_p = num_pp = den_pp = 0.0
 
         # Dividing by the closest neighbor's weight cancels in the ratio.
@@ -100,9 +105,8 @@ def loocv_numba_gauss(x: NDArray, y: NDArray, h: float) -> tuple[float, float, f
                 continue
             wp = w * r
             wpp = wp * (r - 3.0)
-            # Center at the held-out response before summing. This leaves
-            # the derivatives unchanged and constant responses cancel exactly.
-            change = float(y[i]) - float(y[j])
+            # As in _gaussian_cv, preserve differences between neighbors.
+            change = float(y[i]) - reference
             num += w * change
             den += w
             num_p += wp * change
@@ -112,9 +116,9 @@ def loocv_numba_gauss(x: NDArray, y: NDArray, h: float) -> tuple[float, float, f
 
         m = num / den
         scaled_prime = (num_p - m * den_p) / den
-        mp = scaled_prime * inv_h
-        mpp = (num_pp - m * den_pp - 2 * scaled_prime * den_p) / den * inv_h * inv_h
-        resid = -m
+        mp = scaled_prime / h
+        mpp = (num_pp - m * den_pp - 2 * scaled_prime * den_p) / den / h / h
+        resid = (float(y[j]) - reference) - m
         local_loss[tid] += resid * resid
         local_grad[tid] += -2.0 * resid * mp
         local_hess[tid] += 2.0 * (mp * mp - resid * mpp)
@@ -133,7 +137,8 @@ def loocv_score_numba_gauss(x: NDArray, y: NDArray, h: float) -> float:
     for j in numba.prange(n):
         tid = numba.get_thread_id()
         distances = np.empty(n)
-        nearest = _gaussian_distances(x, j, h, distances)
+        nearest, index = _gaussian_distances(x, j, h, distances)
+        reference = float(y[index])
         num = den = 0.0
         for i in range(n):
             if i == j:
@@ -141,9 +146,9 @@ def loocv_score_numba_gauss(x: NDArray, y: NDArray, h: float) -> float:
             r = distances[i] - nearest
             w = math.exp(-0.5 * r)
             if w != 0.0:
-                num += w * (float(y[i]) - float(y[j]))
+                num += w * (float(y[i]) - reference)
                 den += w
-        resid = -num / den
+        resid = (float(y[j]) - reference) - num / den
         local_loss[tid] += resid * resid
 
     return local_loss.sum() / n

@@ -227,3 +227,27 @@ def test_local_neighborhoods_are_independent_of_distant_pairs(x, y, h, expected)
         np.testing.assert_allclose(loocv_mse_mv(a[:, None], b, h), [expected, 0, 0])
         for data in (a, a[:, None]):
             np.testing.assert_allclose(loocv_numba_gauss(data, b, h), [expected, 0, 0])
+
+
+def test_held_out_response_does_not_change_neighbor_derivative():
+    x = np.array([0.0, 16.0, 16.0625])
+    y = np.array([2.0**60, 0.0, 1.0])
+    r = x[2] ** 2 - x[1] ** 2
+    p = 1 / (1 + np.exp(r / 2))
+    # The other rows give negligible weight to the isolated point.
+    expected = -2 * (y[0] - p) * r * p * (1 - p) / 3
+    for fn in (loocv_mse, loocv_mse_grad, loocv_numba_gauss):
+        assert fn(x, y, 1.0)[1] == pytest.approx(expected)
+    for fn in (loocv_mse_mv, loocv_mv_numba_gauss):
+        assert fn(x[:, None], y, 1.0)[1] == pytest.approx(expected)
+
+
+def test_divide_by_bandwidth_after_canceling_moments():
+    for x, y, h, loss in (
+        (np.array([0, 1, 3]) * 1e-155, np.ones(3), 1e-155, 0.0),
+        (np.zeros(3), np.arange(3.0), 1e-310, 1.5),
+    ):
+        for fn in (loocv_mse, loocv_numba_gauss):
+            np.testing.assert_allclose(fn(x, y, h), [loss, 0, 0])
+        for fn in (loocv_mse_mv, loocv_mv_numba_gauss):
+            np.testing.assert_allclose(fn(x[:, None], y, h), [loss, 0, 0])

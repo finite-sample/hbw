@@ -53,17 +53,6 @@ def _gaussian_gaps(a: NDArray[Any], b: NDArray[Any], h: float) -> NDArray[Any]:
         return gap
 
 
-def _weighted_sum(w: NDArray[Any], y: NDArray[Any], kernel: str) -> NDArray[Any]:
-    """For Gaussian regression, center responses at each held-out value."""
-    if kernel != "gauss":
-        return w @ y
-    # A single shared offset can erase small response differences in a
-    # distant neighborhood. The Gaussian denominator is always positive.
-    diff = np.zeros_like(w)
-    np.subtract(y[None, :], y[:, None], out=diff, where=w != 0, dtype=float)
-    return np.einsum("ij,ij->i", w, diff)
-
-
 def _gaussian_weights(
     u: NDArray[Any], *, leave_one_out: bool = False
 ) -> tuple[NDArray[Any], NDArray[Any]]:
@@ -104,12 +93,42 @@ def _gaussian_weights(
     return w, r
 
 
+def _gaussian_cv(
+    x: NDArray[Any], y: NDArray[Any], h: float, order: int
+) -> tuple[float, float, float]:
+    """Return the loss and requested bandwidth derivatives for Gaussian weights."""
+    u = _gaussian_gaps(x[:, None], x[None, :], h)
+    w, r = _gaussian_weights(u, leave_one_out=True)
+    # A distant held-out response can dwarf differences between its
+    # neighbors. Center at an eligible neighbor instead.
+    reference = y[w.argmax(axis=1)].astype(float)
+    change = np.zeros_like(w)
+    np.subtract(y[None, :], reference[:, None], out=change, where=w != 0, dtype=float)
+    den = w.sum(axis=1)
+    mean = np.einsum("ij,ij->i", w, change) / den
+    resid = (y - reference) - mean
+    loss = float(np.mean(resid**2))
+    if order == 0:
+        return loss, 0.0, 0.0
+
+    # Cancel the normalized moments before dividing by a small bandwidth.
+    change -= mean[:, None]
+    wp = w * r
+    first = np.einsum("ij,ij->i", wp, change) / den
+    mp = first / h
+    grad = float(-2 * np.mean(resid * mp))
+    if order == 1:
+        return loss, grad, 0.0
+    wpp = wp * (r - 3)
+    second = np.einsum("ij,ij->i", wpp, change) - 2 * first * wp.sum(axis=1)
+    mpp = second / den / h / h
+    return loss, grad, float(2 * np.mean(mp * mp - resid * mpp))
+
+
 def _nw_weights(
     u: NDArray[Any],
     h: float,
     kernel: str,
-    *,
-    leave_one_out: bool = False,
 ) -> tuple[NDArray[Any], NDArray[Any], NDArray[Any]]:
     """Return regression weights and their first two bandwidth derivatives.
 
@@ -118,7 +137,7 @@ def _nw_weights(
     kernels use their ordinary density weights K(u)/h.
     """
     if kernel == "gauss":
-        w, r = _gaussian_weights(u, leave_one_out=leave_one_out)
+        w, r = _gaussian_weights(u)
         w1 = w * r / h
         return w, w1, w1 * (r - 3.0) / h
     if kernel == "epan":
@@ -211,9 +230,8 @@ def loocv_mse_score(
         float: LOOCV MSE score.
     """
     if kernel == "gauss":
-        u = _gaussian_gaps(x[:, None], x[None, :], h)
-        base, _ = _gaussian_weights(u, leave_one_out=True)
-    elif kernel == "epan":
+        return _gaussian_cv(x, y, h, order=0)[0]
+    if kernel == "epan":
         u = (x[:, None] - x[None, :]) / h
         mask = np.abs(u) <= 1
         base = np.zeros_like(u, dtype=float)
@@ -242,11 +260,11 @@ def loocv_mse_score(
         raise ValueError(f"Unknown kernel: {kernel}")
 
     np.fill_diagonal(base, 0.0)
-    num = _weighted_sum(base, y, kernel)
+    num = base @ y
     den = base.sum(axis=1)
     den_safe = np.where(den == 0, np.finfo(float).eps, den)
     m = num / den_safe
-    resid = -m if kernel == "gauss" else y - m
+    resid = y - m
     return float(np.mean(resid**2))
 
 
@@ -256,9 +274,6 @@ def _nw_weights_grad(
     kernel: str,
 ) -> tuple[NDArray[Any], NDArray[Any]]:
     """Return weights w, w' for Nadaraya-Watson (no second derivative)."""
-    if kernel == "gauss":
-        w, r = _gaussian_weights(u, leave_one_out=True)
-        return w, w * r / h
     if kernel == "epan":
         mask = np.abs(u) <= 1
         w = np.zeros_like(u, dtype=float)
@@ -329,23 +344,22 @@ def loocv_mse_grad(
     """
     n = len(x)
     if kernel == "gauss":
-        u = _gaussian_gaps(x[:, None], x[None, :], h)
-    else:
-        u = (x[:, None] - x[None, :]) / h
+        return _gaussian_cv(x, y, h, order=1)[:2]
+    u = (x[:, None] - x[None, :]) / h
     w, w1 = _nw_weights_grad(u, h, kernel)
     np.fill_diagonal(w, 0.0)
     np.fill_diagonal(w1, 0.0)
 
-    num = _weighted_sum(w, y, kernel)
+    num = w @ y
     den = w.sum(axis=1)
     den_safe = np.where(den == 0, np.finfo(float).eps, den)
     m = num / den_safe
 
-    num1 = _weighted_sum(w1, y, kernel)
+    num1 = w1 @ y
     den1 = w1.sum(axis=1)
     m1 = (num1 * den_safe - num * den1) / (den_safe**2)
 
-    resid = -m if kernel == "gauss" else y - m
+    resid = y - m
     loss = float(np.mean(resid**2))
     grad = float((-2.0 / n) * np.sum(resid * m1))
     return loss, grad
@@ -371,28 +385,27 @@ def loocv_mse(
     """
     n = len(x)
     if kernel == "gauss":
-        u = _gaussian_gaps(x[:, None], x[None, :], h)
-    else:
-        u = (x[:, None] - x[None, :]) / h
-    w, w1, w2 = _nw_weights(u, h, kernel, leave_one_out=True)
+        return _gaussian_cv(x, y, h, order=2)
+    u = (x[:, None] - x[None, :]) / h
+    w, w1, w2 = _nw_weights(u, h, kernel)
     np.fill_diagonal(w, 0.0)
     np.fill_diagonal(w1, 0.0)
     np.fill_diagonal(w2, 0.0)
 
-    num = _weighted_sum(w, y, kernel)
+    num = w @ y
     den = w.sum(axis=1)
     den_safe = np.where(den == 0, np.finfo(float).eps, den)
     m = num / den_safe
 
-    num1 = _weighted_sum(w1, y, kernel)
+    num1 = w1 @ y
     den1 = w1.sum(axis=1)
     m1 = (num1 * den_safe - num * den1) / (den_safe**2)
 
-    num2 = _weighted_sum(w2, y, kernel)
+    num2 = w2 @ y
     den2 = w2.sum(axis=1)
     m2 = (num2 * den_safe - num * den2) / (den_safe**2) - 2 * m1 * den1 / den_safe
 
-    resid = -m if kernel == "gauss" else y - m
+    resid = y - m
     loss = float(np.mean(resid**2))
     grad = float((-2.0 / n) * np.sum(resid * m1))
     hess = float((2.0 / n) * np.sum(m1 * m1 - resid * m2))

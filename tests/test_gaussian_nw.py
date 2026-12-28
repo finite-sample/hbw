@@ -290,6 +290,8 @@ def test_no_representable_squared_distance(h):
     [
         ((2**27 + 1, 0, 0), (2**27, 2**14, 1)),
         ((3 * (2**27 + 3), 4 * (2**27 + 3), 0), (5 * (2**27 + 3), 0, 0)),
+        # The apparent gap exceeds the entire range of nonzero weights.
+        ((3 * (2**50 + 3), 4 * (2**50 + 3), 0), (5 * (2**50 + 3), 0, 0)),
     ],
 )
 def test_rounding_an_individual_square_preserves_ties(a, b):
@@ -300,3 +302,13 @@ def test_rounding_an_individual_square_preserves_ties(a, b):
     for fn in (loocv_mse_mv, loocv_mv_numba_gauss):
         np.testing.assert_allclose(fn(x, y, 1.0), [0.75, 0.0, 0.0])
     assert loocv_score_mv_numba_gauss(x, y, 1.0) == pytest.approx(0.75)
+
+
+def test_remote_single_candidate_avoids_exact_arithmetic(monkeypatch):
+    def unexpected(*args):
+        pytest.fail("A unique, isolated neighbor needs no exact arithmetic")
+
+    monkeypatch.setattr("hbw.nw.exact_gaussian_row", unexpected)
+    x = np.arange(3.0)
+    np.testing.assert_allclose(nw_predict(x, x, [10.0], 1e-6), [2.0])
+    np.testing.assert_allclose(nw_predict_mv(x[:, None], x, [[10.0]], 1e-6), [2.0])

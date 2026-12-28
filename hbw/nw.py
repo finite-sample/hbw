@@ -10,6 +10,7 @@ from ._kernels import _KERNELS
 from ._numba_nw import (
     _EXACT_THRESHOLD,
     exact_gaussian_row,
+    gaussian_candidate_limit,
     gaussian_scale,
     loocv_mv_numba_gauss,
     loocv_numba_biweight,
@@ -95,6 +96,11 @@ def _gaussian_weights(
     if points is not None:
         train, queries, scale = points
         for j in np.flatnonzero(nearest >= _EXACT_THRESHOLD):
+            minimum = float(nearest[j, 0])
+            if np.isfinite(minimum):
+                limit = gaussian_candidate_limit(minimum)
+                if np.count_nonzero(r[j] <= limit) == 1:
+                    continue
             exact_gaussian_row(
                 train, queries[j], scale, r[j], int(j) if leave_one_out else -1
             )

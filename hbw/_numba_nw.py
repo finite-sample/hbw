@@ -45,6 +45,30 @@ def _scaled_gap(a: float, b: float, h: float) -> float:
 _EXACT_THRESHOLD = 2.0**26
 
 
+@register_jitable
+def gaussian_candidate_limit(nearest: float) -> float:
+    """Allow both for rounding at large distances and for nonzero weights."""
+    # With the minimum remaining scale factor (1/4), exp(-8192/8) is zero.
+    # Keep an extra half-significand margin in case a rounded square or sum
+    # made a true tie look like a unique minimum.
+    return nearest * (1.0 + 2.0**-26) + 8192.0
+
+
+@numba.njit
+def _needs_exact_loo(distances: NDArray, j: int, nearest: float) -> bool:
+    """Skip exact arithmetic when only one observation can carry weight."""
+    if nearest < _EXACT_THRESHOLD:
+        return False
+    limit = gaussian_candidate_limit(nearest)
+    found = False
+    for i in range(len(distances)):
+        if i != j and distances[i] <= limit:
+            if found:
+                return True
+            found = True
+    return not math.isfinite(nearest)
+
+
 def exact_gaussian_row(
     train: NDArray, query: NDArray, scale: float, distances: NDArray, omit: int
 ) -> int:
@@ -90,7 +114,7 @@ def _gaussian_distances(
                 distances[i] = d * d
                 if distances[i] < nearest:
                     nearest, index = distances[i], i
-        if nearest >= _EXACT_THRESHOLD:
+        if _needs_exact_loo(distances, j, nearest):
             return 0.0, _exact_loo(x, j, h, distances)
         return nearest, index
 
@@ -115,7 +139,7 @@ def _gaussian_distances(
         distances[i] = dist
         errors[i] = error
         nearest = min(nearest, dist)
-    if nearest >= _EXACT_THRESHOLD:
+    if _needs_exact_loo(distances, j, nearest):
         return 0.0, _exact_loo(x, j, h, distances)
     centered_min = math.inf
     for i in range(n):

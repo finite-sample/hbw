@@ -33,6 +33,22 @@ from ._uniform_nw import _uniform_nw_bandwidth
 from .result import BandwidthResult, _Search, _selection
 
 
+def _gaussian_gaps(a: NDArray[Any], b: NDArray[Any], h: float) -> NDArray[Any]:
+    """Scale pairwise differences before squaring, including integer inputs."""
+    if np.issubdtype(a.dtype, np.integer):
+        gap = np.maximum(a, b) - np.minimum(a, b)
+        if np.all(gap >= 0):
+            return gap / h
+    with np.errstate(over="ignore"):
+        gap = np.subtract(a, b, dtype=float)
+        overflow = ~np.isfinite(gap)
+        gap /= h
+        if overflow.any():
+            left, right = np.broadcast_arrays(a, b)
+            gap[overflow] = left[overflow] / h - right[overflow] / h
+        return gap
+
+
 def _gaussian_weights(
     u: NDArray[Any], *, leave_one_out: bool = False
 ) -> tuple[NDArray[Any], NDArray[Any]]:
@@ -180,7 +196,9 @@ def loocv_mse_score(
         float: LOOCV MSE score.
     """
     if kernel == "gauss":
-        base, _ = _gaussian_weights((x[:, None] - x[None, :]) / h, leave_one_out=True)
+        u = _gaussian_gaps(x[:, None], x[None, :], h)
+        base, _ = _gaussian_weights(u, leave_one_out=True)
+        y = y.astype(float) - y[:1].astype(float)
     elif kernel == "epan":
         u = (x[:, None] - x[None, :]) / h
         mask = np.abs(u) <= 1
@@ -295,7 +313,11 @@ def loocv_mse_grad(
         tuple[float, float]: (loss, gradient) of the LOOCV MSE objective.
     """
     n = len(x)
-    u = (x[:, None] - x[None, :]) / h
+    if kernel == "gauss":
+        u = _gaussian_gaps(x[:, None], x[None, :], h)
+        y = y.astype(float) - y[:1].astype(float)
+    else:
+        u = (x[:, None] - x[None, :]) / h
     w, w1 = _nw_weights_grad(u, h, kernel)
     np.fill_diagonal(w, 0.0)
     np.fill_diagonal(w1, 0.0)
@@ -334,7 +356,11 @@ def loocv_mse(
             objective.
     """
     n = len(x)
-    u = (x[:, None] - x[None, :]) / h
+    if kernel == "gauss":
+        u = _gaussian_gaps(x[:, None], x[None, :], h)
+        y = y.astype(float) - y[:1].astype(float)
+    else:
+        u = (x[:, None] - x[None, :]) / h
     w, w1, w2 = _nw_weights(u, h, kernel, leave_one_out=True)
     np.fill_diagonal(w, 0.0)
     np.fill_diagonal(w1, 0.0)
@@ -637,11 +663,12 @@ def nw_predict(
 
     K, _, _, _, _, _ = _KERNELS[kernel]
 
-    u = (x_te[:, None] - x_tr[None, :]) / h
     if kernel == "gauss":
+        u = _gaussian_gaps(x_te[:, None], x_tr[None, :], h)
         w, _ = _gaussian_weights(u)
         w /= w.sum(axis=1, keepdims=True)
         return w @ y_tr
+    u = (x_te[:, None] - x_tr[None, :]) / h
     w = K(u)
 
     w_sum = w.sum(axis=1)
@@ -724,11 +751,12 @@ def nw_predict_mv(
 
     K, _, _, _, _, _ = _KERNELS[kernel]
 
-    U = (data_te[:, None, :] - data_tr[None, :, :]) / h
     if kernel == "gauss":
+        U = _gaussian_gaps(data_te[:, None, :], data_tr[None, :, :], h)
         w, _ = _gaussian_weights(U)
         w /= w.sum(axis=1, keepdims=True)
         return w @ y_tr
+    U = (data_te[:, None, :] - data_tr[None, :, :]) / h
     K_vals = K(U)
     w = np.prod(K_vals, axis=2)
 

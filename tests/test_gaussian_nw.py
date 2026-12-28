@@ -173,3 +173,33 @@ def test_normalize_before_averaging():
     y = np.full(2, 1e308)
     np.testing.assert_allclose(nw_predict(x, y, [0.0], 1.0), [1e308])
     np.testing.assert_allclose(nw_predict_mv(x[:, None], y, [[0.0]], 1.0), [1e308])
+
+
+def test_large_constant_response_has_zero_error():
+    x = np.zeros(3)
+    y = np.full(3, 2.0**1023)
+    for data in (x, x[:, None]):
+        np.testing.assert_allclose(loocv_numba_gauss(data, y, 1.0), [0.0, 0.0, 0.0])
+        assert loocv_score_numba_gauss(data, y, 1.0) == 0.0
+    np.testing.assert_allclose(loocv_mse(x, y, 1.0), [0.0, 0.0, 0.0])
+    np.testing.assert_allclose(loocv_mse_grad(x, y, 1.0), [0.0, 0.0])
+    assert loocv_mse_score(x, y, 1.0) == 0.0
+
+
+def test_unsigned_distances():
+    x = np.arange(3, dtype=np.uint8)
+    y = np.array([0.0, 1.0, 0.0])
+    assert loocv_mse_score(x, y, 0.01) == 1.0
+    assert loocv_mse_grad(x, y, 0.01)[0] == 1.0
+    assert loocv_mse(x, y, 0.01)[0] == 1.0
+    assert loocv_mse_mv(x[:, None], y, 0.01)[0] == 1.0
+
+
+def test_opposite_signs_at_large_scale():
+    x = np.array([0.0, 1e308])
+    y = np.array([0.0, 1.0])
+    expected = [1 / (1 + np.exp(1.5))]
+    np.testing.assert_allclose(nw_predict(x, y, [-1e308], 1e308), expected)
+    np.testing.assert_allclose(
+        nw_predict_mv(x[:, None], y, [[-1e308]], 1e308), expected
+    )

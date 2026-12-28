@@ -100,18 +100,21 @@ def loocv_numba_gauss(x: NDArray, y: NDArray, h: float) -> tuple[float, float, f
                 continue
             wp = w * r
             wpp = wp * (r - 3.0)
-            num += w * y[i]
+            # Center at the held-out response before summing. This leaves
+            # the derivatives unchanged and constant responses cancel exactly.
+            change = float(y[i]) - float(y[j])
+            num += w * change
             den += w
-            num_p += wp * y[i]
+            num_p += wp * change
             den_p += wp
-            num_pp += wpp * y[i]
+            num_pp += wpp * change
             den_pp += wpp
 
         m = num / den
         scaled_prime = (num_p - m * den_p) / den
         mp = scaled_prime * inv_h
         mpp = (num_pp - m * den_pp - 2 * scaled_prime * den_p) / den * inv_h * inv_h
-        resid = y[j] - m
+        resid = -m
         local_loss[tid] += resid * resid
         local_grad[tid] += -2.0 * resid * mp
         local_hess[tid] += 2.0 * (mp * mp - resid * mpp)
@@ -137,9 +140,10 @@ def loocv_score_numba_gauss(x: NDArray, y: NDArray, h: float) -> float:
                 continue
             r = distances[i] - nearest
             w = math.exp(-0.5 * r)
-            num += w * y[i]
-            den += w
-        resid = y[j] - num / den
+            if w != 0.0:
+                num += w * (float(y[i]) - float(y[j]))
+                den += w
+        resid = -num / den
         local_loss[tid] += resid * resid
 
     return local_loss.sum() / n

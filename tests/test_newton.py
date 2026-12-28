@@ -130,9 +130,8 @@ def test_kde_bandwidth_is_scale_equivariant() -> None:
         h1 = kde_bandwidth(x, kernel=kernel)
         for c in (1e-6, 1e-4, 1e-2, 100.0, 1000.0, 1e5):
             hc = kde_bandwidth(c * x, kernel=kernel)
-            assert math.isclose(hc / c, h1, rel_tol=1e-6), (
-                f"{kernel} c={c}: {hc / c} vs {h1}"
-            )
+            message = f"{kernel} c={c}: {hc / c} vs {h1}"
+            assert math.isclose(hc / c, h1, rel_tol=1e-6), message
 
 
 def test_nw_bandwidth_is_scale_equivariant() -> None:
@@ -146,13 +145,14 @@ def test_nw_bandwidth_is_scale_equivariant() -> None:
         h1 = nw_bandwidth(x, y, kernel=kernel)
         for c in (1e-6, 1e-4, 1e-2, 100.0, 1000.0, 1e5):
             hc = nw_bandwidth(c * x, y, kernel=kernel)
-            assert math.isclose(hc / c, h1, rel_tol=1e-6), (
-                f"{kernel} c={c}: {hc / c} vs {h1}"
-            )
+            message = f"{kernel} c={c}: {hc / c} vs {h1}"
+            assert math.isclose(hc / c, h1, rel_tol=1e-6), message
 
 
 def test_numba_loocv_score_matches_numpy_when_weights_underflow() -> None:
-    """A bandwidth so small that every weight underflows must not score as zero."""
+    """Use normalized weights to score the original noisy grid."""
+    from scipy.special import softmax
+
     from hbw._numba_nw import loocv_numba_gauss, loocv_score_numba_gauss
     from hbw.nw import loocv_mse_score
 
@@ -160,8 +160,29 @@ def test_numba_loocv_score_matches_numpy_when_weights_underflow() -> None:
     x = np.linspace(-2, 2, 200)
     y = np.sin(x) + 0.1 * rng.standard_normal(200)
     for h in (1e-6, 1e-4):
-        expected = loocv_mse_score(x, y, h, "gauss")
-        assert expected > 0.1
+        # linspace gaps are only approximately equal. Subtracting rounded
+        # squares can erase or distort their differences at small h.
+        gaps = np.abs(x[:, None] - x[None, :])
+        np.fill_diagonal(gaps, np.inf)
+        nearest = gaps.min(axis=1, keepdims=True)
+        logits = -0.5 * (gaps - nearest) * (gaps + nearest) / h**2
+        expected = np.mean((softmax(logits, axis=1) @ y - y) ** 2)
+        assert math.isclose(loocv_mse_score(x, y, h), expected, rel_tol=1e-12)
+        assert math.isclose(loocv_score_numba_gauss(x, y, h), expected, rel_tol=1e-12)
+        assert math.isclose(loocv_numba_gauss(x, y, h)[0], expected, rel_tol=1e-12)
+
+
+def test_gaussian_cv_approaches_nearest_neighbor_average() -> None:
+    """On an integer grid, interior points have two equally close neighbors."""
+    from hbw._numba_nw import loocv_numba_gauss, loocv_score_numba_gauss
+    from hbw.nw import loocv_mse_score
+
+    x = np.arange(200, dtype=float)
+    y = np.sin(x)
+    pred = np.r_[y[1], (y[:-2] + y[2:]) / 2, y[-2]]
+    expected = np.mean((pred - y) ** 2)
+    for h in (1e-6, 1e-4):
+        assert math.isclose(loocv_mse_score(x, y, h), expected, rel_tol=1e-12)
         assert math.isclose(loocv_score_numba_gauss(x, y, h), expected, rel_tol=1e-12)
         assert math.isclose(loocv_numba_gauss(x, y, h)[0], expected, rel_tol=1e-12)
 

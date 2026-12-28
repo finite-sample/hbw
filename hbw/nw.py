@@ -6,8 +6,12 @@ from typing import Any, Literal, cast, overload
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from ._kernels import _KERNELS, _SQRT_2PI
+from ._kernels import _KERNELS
 from ._numba_nw import (
+    _EXACT_THRESHOLD,
+    exact_gaussian_row,
+    gaussian_candidate_limit,
+    gaussian_scale,
     loocv_mv_numba_gauss,
     loocv_numba_biweight,
     loocv_numba_cosine,
@@ -33,21 +37,136 @@ from ._uniform_nw import _uniform_nw_bandwidth
 from .result import BandwidthResult, _Search, _selection
 
 
+def _gaussian_gaps(a: NDArray[Any], b: NDArray[Any], h: float) -> NDArray[Any]:
+    """Scale pairwise differences before squaring, including integer inputs."""
+    if np.issubdtype(a.dtype, np.integer):
+        gap = np.maximum(a, b) - np.minimum(a, b)
+        overflow = gap < 0
+        with np.errstate(over="ignore"):
+            scaled = gap / h
+            if overflow.any():
+                left, right = np.broadcast_arrays(a, b)
+                scaled[overflow] = (left[overflow].astype(float) - right[overflow]) / h
+        return scaled
+    with np.errstate(over="ignore"):
+        gap = np.subtract(a, b, dtype=float)
+        overflow = ~np.isfinite(gap)
+        gap /= h
+        if overflow.any():
+            left, right = np.broadcast_arrays(a, b)
+            gap[overflow] = left[overflow] / h - right[overflow] / h
+        return gap
+
+
+def _gaussian_weights(
+    u: NDArray[Any],
+    *,
+    leave_one_out: bool = False,
+    factor: float = 1.0,
+    points: tuple[NDArray[Any], NDArray[Any], float] | None = None,
+) -> tuple[NDArray[Any], NDArray[Any]]:
+    """Return relative Gaussian weights and excess squared distances."""
+    # The largest eligible weight cancels in the regression ratio. Dividing
+    # by it before exponentiation keeps a neighbor even in a very sparse tail.
+    if leave_one_out and len(u) < 2:
+        msg = "Gaussian leave-one-out regression requires at least two rows"
+        raise ValueError(msg)
+    error = None
+    if u.ndim == 3:
+        # Keep the Neumaier summation error separate until the common
+        # distance cancels, as in the compiled _gaussian_distances.
+        r = np.zeros(u.shape[:2])
+        error = np.zeros_like(r)
+        for k in range(u.shape[2]):
+            # A distant point can have an infinite squared distance and
+            # zero weight. Leave it out of the rounding-error calculation.
+            with np.errstate(over="ignore"):
+                term = np.square(u[:, :, k])
+                total = r + term
+            delta = np.zeros_like(r)
+            np.subtract(np.maximum(r, term), total, out=delta, where=np.isfinite(total))
+            error += delta + np.minimum(r, term)
+            r = total
+    else:
+        with np.errstate(over="ignore"):
+            r = np.square(u)
+    if leave_one_out:
+        np.fill_diagonal(r, np.inf)
+    nearest = r.min(axis=-1, keepdims=True)
+    if points is not None:
+        train, queries, scale = points
+        for j in np.flatnonzero(nearest >= _EXACT_THRESHOLD):
+            minimum = float(nearest[j, 0])
+            if np.isfinite(minimum):
+                limit = gaussian_candidate_limit(minimum)
+                if np.count_nonzero(r[j] <= limit) == 1:
+                    continue
+            exact_gaussian_row(
+                train, queries[j], scale, r[j], int(j) if leave_one_out else -1
+            )
+            nearest[j] = 0.0
+            if error is not None:
+                error[j] = 0.0
+    r -= nearest
+    if error is not None:
+        r += error
+        r -= r.min(axis=-1, keepdims=True)
+    with np.errstate(over="ignore"):
+        r *= factor
+    w = np.exp(-0.5 * r)
+    # Held-out and infinitely distant points make no derivative contribution.
+    r[w == 0] = 0.0
+    return w, r
+
+
+def _gaussian_cv(
+    x: NDArray[Any], y: NDArray[Any], h: float, order: int
+) -> tuple[float, float, float]:
+    """Return the loss and requested bandwidth derivatives for Gaussian weights."""
+    scale, factor = gaussian_scale(h)
+    u = _gaussian_gaps(x[:, None], x[None, :], scale)
+    w, r = _gaussian_weights(u, leave_one_out=True, factor=factor, points=(x, x, scale))
+    # A distant held-out response can dwarf differences between its
+    # neighbors. Center at an eligible neighbor instead.
+    reference = y[w.argmax(axis=1)].astype(float)
+    change = np.zeros_like(w)
+    np.subtract(y[None, :], reference[:, None], out=change, where=w != 0, dtype=float)
+    den = w.sum(axis=1)
+    mean = np.einsum("ij,ij->i", w, change) / den
+    resid = (y - reference) - mean
+    loss = float(np.mean(resid**2))
+    if order == 0:
+        return loss, 0.0, 0.0
+
+    # Cancel the normalized moments before dividing by a small bandwidth.
+    change -= mean[:, None]
+    wp = w * r
+    first = np.einsum("ij,ij->i", wp, change) / den
+    mp = first / h
+    grad = float(-2 * np.mean(resid * mp))
+    if order == 1:
+        return loss, grad, 0.0
+    wpp = wp * (r - 3)
+    second = np.einsum("ij,ij->i", wpp, change) - 2 * first * wp.sum(axis=1)
+    mpp = second / den / h / h
+    return loss, grad, float(2 * np.mean(mp * mp - resid * mpp))
+
+
 def _nw_weights(
     u: NDArray[Any],
     h: float,
     kernel: str,
 ) -> tuple[NDArray[Any], NDArray[Any], NDArray[Any]]:
-    """Return weights w, w', w'' for Nadaraya-Watson.
+    """Return regression weights and their first two bandwidth derivatives.
 
-    With u = delta/h the weight is w(h) = K(u)/h, so that
-    w' = -(K + u K')/h^2 and w'' = (2K + 4u K' + u^2 K'')/h^3.
+    Gaussian weights are relative to the nearest eligible point. With
+    r = (distance² - minimum distance²) / h², dr/dh = -2r/h. The compact
+    kernels use their ordinary density weights K(u)/h.
     """
     if kernel == "gauss":
-        base = np.exp(-0.5 * u * u) / (h * _SQRT_2PI)
-        w1 = base * (u * u - 1) / h
-        w2 = base * (u**4 - 5 * u * u + 2) / (h * h)
-        return base, w1, w2
+        w, r = _gaussian_weights(u)
+        w1 = w * r / h
+        return w, w1, w1 * (r - 3.0) / h
     if kernel == "epan":
         mask = np.abs(u) <= 1
         w = np.zeros_like(u, dtype=float)
@@ -138,8 +257,8 @@ def loocv_mse_score(
         float: LOOCV MSE score.
     """
     if kernel == "gauss":
-        base = np.exp(-0.5 * ((x[:, None] - x[None, :]) / h) ** 2) / (h * _SQRT_2PI)
-    elif kernel == "epan":
+        return _gaussian_cv(x, y, h, order=0)[0]
+    if kernel == "epan":
         u = (x[:, None] - x[None, :]) / h
         mask = np.abs(u) <= 1
         base = np.zeros_like(u, dtype=float)
@@ -172,7 +291,8 @@ def loocv_mse_score(
     den = base.sum(axis=1)
     den_safe = np.where(den == 0, np.finfo(float).eps, den)
     m = num / den_safe
-    return float(np.mean((y - m) ** 2))
+    resid = y - m
+    return float(np.mean(resid**2))
 
 
 def _nw_weights_grad(
@@ -181,10 +301,6 @@ def _nw_weights_grad(
     kernel: str,
 ) -> tuple[NDArray[Any], NDArray[Any]]:
     """Return weights w, w' for Nadaraya-Watson (no second derivative)."""
-    if kernel == "gauss":
-        base = np.exp(-0.5 * u * u) / (h * _SQRT_2PI)
-        w1 = base * (u * u - 1) / h
-        return base, w1
     if kernel == "epan":
         mask = np.abs(u) <= 1
         w = np.zeros_like(u, dtype=float)
@@ -254,6 +370,8 @@ def loocv_mse_grad(
         tuple[float, float]: (loss, gradient) of the LOOCV MSE objective.
     """
     n = len(x)
+    if kernel == "gauss":
+        return _gaussian_cv(x, y, h, order=1)[:2]
     u = (x[:, None] - x[None, :]) / h
     w, w1 = _nw_weights_grad(u, h, kernel)
     np.fill_diagonal(w, 0.0)
@@ -293,6 +411,8 @@ def loocv_mse(
             objective.
     """
     n = len(x)
+    if kernel == "gauss":
+        return _gaussian_cv(x, y, h, order=2)
     u = (x[:, None] - x[None, :]) / h
     w, w1, w2 = _nw_weights(u, h, kernel)
     np.fill_diagonal(w, 0.0)
@@ -442,6 +562,9 @@ def loocv_mse_mv(
         tuple[float, float, float]: (loss, gradient, hessian) of the LOOCV MSE
             objective.
     """
+    if kernel == "gauss":
+        # The isotropic product is one Gaussian in squared Euclidean distance.
+        return loocv_mse(data, y, h, kernel=kernel)
     K, Kp, Kpp, _, _, _ = _KERNELS[kernel]
     n, d = data.shape
 
@@ -593,6 +716,12 @@ def nw_predict(
 
     K, _, _, _, _, _ = _KERNELS[kernel]
 
+    if kernel == "gauss":
+        scale, factor = gaussian_scale(h)
+        u = _gaussian_gaps(x_te[:, None], x_tr[None, :], scale)
+        w, _ = _gaussian_weights(u, factor=factor, points=(x_tr, x_te, scale))
+        w /= w.sum(axis=1, keepdims=True)
+        return w @ y_tr
     u = (x_te[:, None] - x_tr[None, :]) / h
     w = K(u)
 
@@ -676,6 +805,12 @@ def nw_predict_mv(
 
     K, _, _, _, _, _ = _KERNELS[kernel]
 
+    if kernel == "gauss":
+        scale, factor = gaussian_scale(h)
+        U = _gaussian_gaps(data_te[:, None, :], data_tr[None, :, :], scale)
+        w, _ = _gaussian_weights(U, factor=factor, points=(data_tr, data_te, scale))
+        w /= w.sum(axis=1, keepdims=True)
+        return w @ y_tr
     U = (data_te[:, None, :] - data_tr[None, :, :]) / h
     K_vals = K(U)
     w = np.prod(K_vals, axis=2)

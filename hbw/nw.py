@@ -485,7 +485,7 @@ def loocv_mse_mv(
     """
     if kernel == "gauss":
         # The isotropic product is one Gaussian in squared Euclidean distance.
-        return loocv_mse(data, y, h)
+        return loocv_mse(data, y, h, kernel=kernel)
     K, Kp, Kpp, _, _, _ = _KERNELS[kernel]
     n, d = data.shape
 

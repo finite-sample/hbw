@@ -336,7 +336,7 @@ Here $B$ counts calls in a bounded scalar search, $J$ counts joint evaluations o
 \paragraph{Per-evaluation overhead.}
 Newton requires computing the Hessian alongside the objective and gradient.
 The extra cost depends on how much of the pairwise computation the derivatives share with the score.
-The wall-clock benefit varies by task: substantial for NW regression, negligible for univariate KDE (Section~\ref{sec:timing}).
+In the original $n=200$ comparison, Newton was faster for NW regression and slower for KDE (Table~\ref{tab:main-results}).
 
 For very large $n$, random subsampling---selecting the bandwidth using $m \ll n$ points---reduces cost to $O(m^2)$.
 A subsample changes the criterion and can change the selected bandwidth.
@@ -361,7 +361,8 @@ The simulation script measures mean squared error against the regression functio
 We vary sample size across $n \in \{100, 200, 500\}$ and noise level across $\sigma \in \{0.5, 1.0, 2.0\}$, using both Gaussian and Epanechnikov kernels.
 Each configuration is replicated 20 times to quantify variability.
 
-We compare a grid of 50 log-spaced candidates, bounded scalar minimization, Newton with a line search, and Silverman' rule of thumb.
+We compare a grid of 50 log-spaced candidates, bounded scalar minimization, Newton with a line search, and Silverman's rule of thumb.
+The bounded method (labeled Golden in the simulation files) uses SciPy's bounded Brent search. Its callbacks compute and discard derivatives, whereas the grid uses score-only calls. These timings therefore compare implementations and may overstate the cost of bounded search.
 The grid provides a reference. Neither search guarantees a global minimum.
 
 \subsection{Results}
@@ -398,7 +399,7 @@ The corresponding KDE times were 13.6 ms for Newton and 12.0 ms for the grid.
 
 Silverman's rule-of-thumb, by contrast, is consistently sub-optimal on bimodal data.
 The plug-in formula assumes the underlying density is Gaussian and sets the bandwidth accordingly; when applied to mixtures, it averages over the two modes and selects a bandwidth too large to capture the valley between them.
-In this comparison Silverman' rule gives approximately four times the ISE of cross-validation.
+In this comparison Silverman's rule gives approximately four times the ISE of cross-validation.
 
 \subsection{Scalability}
 \label{sec:timing}

@@ -133,3 +133,27 @@ def test_scale_before_squaring_distances(scale):
     for data in (x * scale, x[:, None] * scale):
         assert loocv_numba_gauss(data, y, scale)[0] == pytest.approx(expected)
         assert loocv_score_numba_gauss(data, y, scale) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("offset", [0, 2**53])
+def test_integer_translation(offset):
+    x = np.arange(3, dtype=np.int64) + offset
+    y = np.array([0.0, 1.0, 0.0])
+    for data in (x, x[:, None]):
+        assert loocv_numba_gauss(data, y, 0.01)[0] == pytest.approx(1.0)
+        assert loocv_score_numba_gauss(data, y, 0.01) == pytest.approx(1.0)
+
+
+def test_infinite_distance_has_zero_weight():
+    np.testing.assert_allclose(
+        nw_predict_mv([[0.0], [1e155]], [1.0, 0.0], [[0.0]], 1.0), [1.0]
+    )
+    # The two pairs each have a single eligible, finite neighbor.
+    x = np.array([0.0, 1.0, 1e155, 1e155])
+    y = np.array([0.0, 1.0, 0.0, 2.0])
+    expected = [2.5, 0.0, 0.0]
+    np.testing.assert_allclose(loocv_mse(x, y, 1.0), expected)
+    np.testing.assert_allclose(loocv_mse_mv(x[:, None], y, 1.0), expected)
+    for data in (x, x[:, None]):
+        np.testing.assert_allclose(loocv_numba_gauss(data, y, 1.0), expected)
+        assert loocv_score_numba_gauss(data, y, 1.0) == pytest.approx(expected[0])

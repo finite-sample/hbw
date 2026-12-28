@@ -17,6 +17,15 @@ _PI_4 = _PI / 4
 _PI_2 = _PI / 2
 
 
+@numba.njit(inline="always")
+def _scaled_gap(a: float, b: float, h: float) -> float:
+    """Preserve adjacent integers even when their absolute levels exceed 2**53."""
+    if (a < 0) != (b < 0):
+        # Opposite signs can overflow integer subtraction.
+        return float(a) / h - float(b) / h
+    return (max(a, b) - min(a, b)) / h
+
+
 @numba.njit
 def _gaussian_distances(x: NDArray, j: int, h: float, distances: NDArray) -> float:
     """Store standardized squared distances, excluding the held-out point."""
@@ -25,7 +34,7 @@ def _gaussian_distances(x: NDArray, j: int, h: float, distances: NDArray) -> flo
     if x.ndim == 1:
         for i in range(n):
             if i != j:
-                d = (float(x[j]) - float(x[i])) / h
+                d = _scaled_gap(x[j], x[i], h)
                 distances[i] = d * d
                 nearest = min(nearest, distances[i])
         return nearest
@@ -39,9 +48,13 @@ def _gaussian_distances(x: NDArray, j: int, h: float, distances: NDArray) -> flo
             continue
         dist = error = 0.0
         for k in range(x.shape[1]):
-            d = (float(x[j, k]) - float(x[i, k])) / h
+            d = _scaled_gap(x[j, k], x[i, k], h)
             term = d * d
             total = dist + term
+            if not math.isfinite(total):
+                dist = math.inf
+                error = 0.0
+                break
             error += (max(dist, term) - total) + min(dist, term)
             dist = total
         distances[i] = dist
@@ -80,6 +93,8 @@ def loocv_numba_gauss(x: NDArray, y: NDArray, h: float) -> tuple[float, float, f
                 continue
             r = distances[i] - nearest
             w = math.exp(-0.5 * r)
+            if w == 0.0:
+                continue
             wp = w * r
             wpp = wp * (r - 3.0)
             num += w * y[i]

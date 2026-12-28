@@ -48,23 +48,28 @@ def _gaussian_weights(
         r = np.zeros(u.shape[:2])
         error = np.zeros_like(r)
         for k in range(u.shape[2]):
-            term = np.square(u[:, :, k])
-            total = r + term
-            error += (np.maximum(r, term) - total) + np.minimum(r, term)
+            # A distant point can have an infinite squared distance and
+            # zero weight. Leave it out of the rounding-error calculation.
+            with np.errstate(over="ignore"):
+                term = np.square(u[:, :, k])
+                total = r + term
+            delta = np.zeros_like(r)
+            np.subtract(np.maximum(r, term), total, out=delta, where=np.isfinite(total))
+            error += delta + np.minimum(r, term)
             r = total
         if leave_one_out:
             np.fill_diagonal(r, np.inf)
         r -= r.min(axis=1, keepdims=True)
         r += error
     else:
-        r = np.square(u)
+        with np.errstate(over="ignore"):
+            r = np.square(u)
     if leave_one_out:
         np.fill_diagonal(r, np.inf)
     r -= r.min(axis=-1, keepdims=True)
     w = np.exp(-0.5 * r)
-    if leave_one_out:
-        # A held-out row contributes zero to derivatives as well (avoid 0 * inf).
-        np.fill_diagonal(r, 0.0)
+    # Held-out and infinitely distant points make no derivative contribution.
+    r[w == 0] = 0.0
     return w, r
 
 

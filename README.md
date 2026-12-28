@@ -159,7 +159,7 @@ Compute LOOCV-MSE, gradient, and Hessian for multivariate NW regression.
 
 **Problem:** Cross-validation bandwidth selection requires O(n²) per evaluation. Grid search needs 50-100 evaluations.
 
-**Solution:** We derive closed-form gradients *and* Hessians for the LSCV (KDE) and LOOCV-MSE (NW) objectives. Newton optimization converges in 6-12 iterations, but the key insight is that each iteration shares O(n²) pairwise computations across objective, gradient, and Hessian—yielding speedups that grow with sample size (16× for KDE, 25-49× for NW at n≥10,000).
+**Solution:** We derive closed-form gradients *and* Hessians for the LSCV (KDE) and LOOCV-MSE (NW) objectives. The Newton search shares pairwise calculations across the objective and its derivatives. Each line search can try several bandwidths before accepting a step.
 
 **Supported kernels:**
 - Gaussian: `K(u) = exp(-u²/2) / √(2π)`
@@ -173,21 +173,9 @@ For full mathematical details, see the [paper](ms/).
 
 ## Results
 
-Newton-Armijo with analytic Hessian achieves identical accuracy to grid search with speedups that grow with sample size. All implementations use Numba with parallel execution.
+In the [paper](ms/paper.pdf), Newton and a 50-point grid gave similar average errors for the Gaussian kernel at n = 200. The searches can settle on different bandwidths. Neither guarantees a global minimum. Use `return_result=True` to inspect the score and stopping reason. The iteration count records accepted steps and excludes rejected trials.
 
-**Speedup vs. Grid Search (Gaussian kernel):**
-| n | KDE Speedup | NW Speedup |
-|---|-------------|------------|
-| 100 | 0.3× | 1.1× |
-| 500 | 4.2× | 7.8× |
-| 2,000 | 7.9× | 28× |
-| 5,000 | 8.7× | 26× |
-| 10,000 | 16× | 25× |
-| 20,000 | — | 49× |
-
-**Bootstrap use case**: 200 resamples at n=10,000 takes ~100 minutes with grid search vs. ~4 minutes with Newton.
-
-Tested across sample sizes, noise levels, four DGPs (bimodal, unimodal, skewed, heavy-tailed), and all six kernels. See [ms/](ms/) for full details.
+The [benchmark](benchmarks/benchmark_speedup.py) uses full samples. Its univariate examples cover 1,000 to 5,000 observations and use different data from the paper. The historical timings for 10,000 and 20,000 observations remain unreplicated. Univariate selectors use at most 5,000 observations by default.
 
 ## Limitations
 

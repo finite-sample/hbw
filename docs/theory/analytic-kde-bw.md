@@ -40,9 +40,8 @@ repeat until |Δh| < 1e‑6 or max_iter:
 
 *Properties*
 
-* **6–12 evaluations** of the CV score versus >50 for a grid.
-* Same optimum as exhaustive search (exact same criterion).
-* Armijo back‑tracking keeps the method robust when \$n\$ is tiny.
+* A step can require several score evaluations.
+* Newton and the grid target the same criterion and may find different minima.
 
 ---
 
@@ -59,17 +58,17 @@ repeat until |Δh| < 1e‑6 or max_iter:
   * *Evaluations* = number of CV‑score calls.
 * **Methods**
 
-  1. **Grid** – 50 log‑spaced \$h\$ values (reference optimum)
+  1. **Grid** – 50 log‑spaced \$h\$ values (reference grid)
   2. **Golden‑section** – bracketing search (\~22 calls)
   3. **Newton–Armijo** – analytic gradient + Hessian (proposed)
-  4. **Silverman** – rule‑of‑thumb (1 call)
+  4. **Silverman** – rule‑of‑thumb (no CV calls)
 
 ---
 
 ## 4  Key Takeaways
 
-* **Accuracy:** Newton matches the ISE of exhaustive grid search to 3–4 decimal places – it finds the exact LSCV minimiser.
-* **Efficiency:** 6–12 evaluations versus 50 (grid) and 22 (golden) ⇒ ≈4–8× compute saving.
+* **Accuracy:** Compare integrated error separately from the achieved CV score.
+* **Efficiency:** Include score evaluations for rejected steps.
 * **Kernel‑agnostic:** Same benefit for Gaussian and Epanechnikov – derivations generalize beyond the usual Gaussian case.
 * **Rule‑of‑thumb bias:** Silverman’s formula is always fastest but consistently sub‑optimal, especially for mixtures and low noise.
 
@@ -80,18 +79,11 @@ repeat until |Δh| < 1e‑6 or max_iter:
 | Reference                      | Optimizer         | Criterion                            | Comment                                                     |
 | ------------------------------ | ----------------- | ------------------------------------ | ----------------------------------------------------------- |
 | Loader 1999; Wand & Jones 1995 | Grid / golden     | LSCV                                 | Standard textbooks – 50–100 score calls                     |
-| Chiu 1992                      | Newton            | **GCV** only, Gaussian kernel        | Different objective; omits Hessian for finite‑sample LSCV   |
-| This work                      | **Newton–Armijo** | **Exact LSCV**, Gauss & Epan kernels | First analytic Hessian; 10× fewer calls with identical risk |
+| [Chiu 1991](https://doi.org/10.1214/aos/1176348376) | Bandwidth selection | Kernel density estimation | Background on density bandwidths |
+| This work                      | **Newton–Armijo** | **Exact LSCV**, Gauss & Epan kernels | Analytic Hessian for local search |
 
 ---
 
 ## 6  Reproducing the Experiments
 
-Clone the repo and run
-
-```bash
-python kde_analytic_hessian.py  # creates results_kde.csv
-```
-
-Requires NumPy ≥1.20 and SciPy ≥1.9.
-Adjust `R`, `ns`, `noises`, or `kernels` at the bottom of the script to extend the grid.
+Run `python ms/generate_figures.py` from the repository root with hbw, SciPy, pandas and Matplotlib installed. This runs the full simulation suite.

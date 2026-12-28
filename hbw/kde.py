@@ -178,8 +178,7 @@ def kde_bandwidth(
 ) -> float | BandwidthResult:
     """Select optimal KDE bandwidth via Newton-Armijo on LSCV.
 
-    Uses analytic gradients and Hessians for fast convergence (6-12 evaluations
-    vs 50-100 for grid search).
+    Uses analytic derivatives for local search. Other minima may exist.
 
     Args:
         x: Sample data (1D array-like).

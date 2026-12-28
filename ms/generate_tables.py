@@ -50,23 +50,14 @@ def table1_main_results(kde_df: pd.DataFrame, nw_df: pd.DataFrame) -> str:
         kde_ise_mean = kde_m["ISE"].mean() * 1000
         kde_ise_se = kde_m["ISE"].std() / np.sqrt(len(kde_m)) * 1000
         kde_time = kde_m["time_ms"].mean()
-        evals = int(kde_m["evals"].mean())
 
         nw_mse_mean = nw_m["MSE"].mean()
         nw_mse_se = nw_m["MSE"].std() / np.sqrt(len(nw_m))
         nw_time = nw_m["time_ms"].mean()
 
-        if method == "Silverman":
-            evals_str = "1"
-        elif method == "Golden":
-            evals_str = f"$\\sim${evals}"
-        else:
-            evals_str = str(evals)
-
         rows.append(
             {
-                "method": method,
-                "evals": evals_str,
+                "method": "Bounded" if method == "Golden" else method,
                 "kde_ise": f"{kde_ise_mean:.2f} ({kde_ise_se:.2f})",
                 "kde_time": f"{kde_time:.1f}",
                 "nw_mse": f"{nw_mse_mean:.3f} ({nw_mse_se:.3f})",
@@ -78,16 +69,16 @@ def table1_main_results(kde_df: pd.DataFrame, nw_df: pd.DataFrame) -> str:
 \centering
 \caption{Bandwidth selection performance: accuracy and speed for KDE and NW regression.}
 \label{tab:main-results}
-\begin{tabular}{lcrrcrr}
+\begin{tabular}{lrrcrr}
 \toprule
- & & \multicolumn{2}{c}{KDE} & & \multicolumn{2}{c}{NW Regression} \\
-\cmidrule(lr){3-4} \cmidrule(lr){6-7}
-Method & Evals & ISE ($\times 10^{-3}$) & Time (ms) & & MSE & Time (ms) \\
+ & \multicolumn{2}{c}{KDE} & & \multicolumn{2}{c}{NW Regression} \\
+\cmidrule(lr){2-3} \cmidrule(lr){5-6}
+Method & ISE ($\times 10^{-3}$) & Time (ms) & & MSE & Time (ms) \\
 \midrule
 """
     for r in rows:
         latex += (
-            f"{r['method']} & {r['evals']} & {r['kde_ise']} & "
+            f"{r['method']} & {r['kde_ise']} & "
             f"{r['kde_time']} & & {r['nw_mse']} & {r['nw_time']} \\\\\n"
         )
 
@@ -412,7 +403,7 @@ def print_plain_text_tables(
     ]
 
     print(
-        f"{'Method':<12} {'Evals':>6} {'KDE ISE (x10⁻³)':>18} "
+        f"{'Method':<12} {'KDE ISE (x10⁻³)':>18} "
         f"{'KDE Time':>10} {'NW MSE':>14} {'NW Time':>10}"
     )
     print("-" * 70)
@@ -424,14 +415,13 @@ def print_plain_text_tables(
         kde_ise_mean = kde_m["ISE"].mean() * 1000
         kde_ise_se = kde_m["ISE"].std() / np.sqrt(len(kde_m)) * 1000
         kde_time = kde_m["time_ms"].mean()
-        evals = int(kde_m["evals"].mean())
 
         nw_mse_mean = nw_m["MSE"].mean()
         nw_mse_se = nw_m["MSE"].std() / np.sqrt(len(nw_m))
         nw_time = nw_m["time_ms"].mean()
 
         print(
-            f"{method:<12} {evals:>6} {kde_ise_mean:>8.2f} ({kde_ise_se:.2f}) "
+            f"{method:<12} {kde_ise_mean:>8.2f} ({kde_ise_se:.2f}) "
             f"{kde_time:>10.1f} {nw_mse_mean:>7.3f} ({nw_mse_se:.3f}) "
             f"{nw_time:>10.1f}"
         )

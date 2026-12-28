@@ -39,10 +39,9 @@
 \begin{abstract}
 Bandwidth selection for kernel smoothing methods typically relies on cross-validation criteria optimized via grid search, requiring 50--100 objective evaluations.
 We derive closed-form expressions for both the gradient and Hessian of the least-squares cross-validation (LSCV) criterion for kernel density estimation and the leave-one-out cross-validation mean squared error for Nadaraya--Watson regression.
-These analytic derivatives enable Newton optimization with Armijo line search that converges in 6--12 iterations to the same optimum as exhaustive search.
+These analytic derivatives enable a local Newton search with a line search that checks for a decrease in the criterion.
 We provide explicit formulas for Gaussian, Epanechnikov, biweight, triweight, and cosine kernels.
-Simulation studies confirm identical statistical performance to grid search, with speedup that increases with sample size: at $n=10{,}000$, Newton is 16$\times$ faster for KDE and 25$\times$ faster for NW regression; at $n=20{,}000$, NW speedup reaches 49$\times$.
-For bootstrap inference with 200 resamples at $n=10{,}000$, Newton reduces NW bandwidth selection from 100 minutes to 4 minutes.
+The simulations give similar average errors for Newton and grid search. Their computational costs depend on the number of trial bandwidths and the cost of evaluating the derivatives.
 An open-source Python implementation is available at \url{https://github.com/finite-sample/hbw}.
 \end{abstract}
 
@@ -62,14 +61,13 @@ Grid search evaluates $L(h)$ at 50--100 log-spaced values, a brute-force approac
 Golden-section search exploits unimodality of the CV surface to reduce the search to 20--25 evaluations, but this remains expensive when each evaluation requires all $n^2$ pairwise kernel computations.
 Plug-in rules such as Silverman's rule-of-thumb avoid optimization entirely by using asymptotic formulas that assume the underlying density is Gaussian; while computationally trivial at $O(n)$, these rules systematically oversmooth multimodal distributions and undersmooth heavy-tailed ones, sacrificing finite-sample optimality for speed.
 
-\citet{chiu1992bandwidth} proposed Newton's method for GCV-based bandwidth selection, but used finite-difference approximations and the GCV criterion (a proxy, not exact LOOCV).
-To our knowledge, no prior work provides closed-form second derivatives for the \emph{exact} LSCV or LOOCV criteria.
+Bandwidth selection for kernel density estimation has a long history \citep{chiu1991bandwidth}. We focus on the computational problem of searching a given cross-validation criterion.
 
 \paragraph{Contribution.}
 We derive analytic expressions for the gradient $\partial L / \partial h$ and Hessian $\partial^2 L / \partial h^2$ of the LSCV criterion for kernel density estimation---in both univariate and multivariate settings with product kernels---and the LOOCV-MSE criterion for Nadaraya--Watson regression, both univariate and multivariate.
 We provide explicit formulas for Gaussian, Epanechnikov, biweight, triweight, and cosine kernels: Gaussian for its infinite differentiability and computational convenience, Epanechnikov for its theoretical optimality in minimizing asymptotic mean integrated squared error, and the others to demonstrate the generality of our approach.
-Combined with Newton optimization and Armijo backtracking, these analytic derivatives enable a bandwidth selector that converges to the exact CV minimum in 8 iterations, compared to the 50 evaluations required by grid search.
-Because Newton computes the objective, gradient, and Hessian together in a single pass over all pairs---sharing computation that grid search repeats 50 times---the speedup grows with sample size: from negligible at $n=100$ to 16$\times$ (KDE) and 25--49$\times$ (NW regression) at $n \geq 10{,}000$.
+Newton uses the local slope and curvature of the criterion to propose a bandwidth. A 50-point grid instead compares a fixed set of bandwidths.
+Newton shares pairwise computations across the objective, gradient, and Hessian, but the line search can require several additional score evaluations per step.
 
 Before deriving the analytic derivatives, we establish notation and review the cross-validation criteria whose optimization is our goal.
 
@@ -284,7 +282,7 @@ The same dimensionality limitations apply: as $d$ increases, the effective sampl
 \label{alg:newton}
 \begin{algorithmic}[1]
 \Require Data, initial $h_0$, tolerance $\epsilon$, max iterations $T$
-\Ensure Optimal bandwidth $h^*$
+\Ensure Selected bandwidth $h$
 \State $h \gets h_0$
 \For{$t = 1, \ldots, T$}
     \State Compute $f, g, H \gets$ objective, gradient, Hessian at $h$
@@ -303,10 +301,10 @@ The same dimensionality limitations apply: as $d$ increases, the effective sampl
 \end{algorithmic}
 \end{algorithm}
 
-Algorithm~\ref{alg:newton} presents our Newton--Armijo procedure.
+Algorithm~\ref{alg:newton} sketches the descent procedure. The package uses a scaled stopping rule and also tries longer steps while the score decreases.
 The method uses analytic derivatives throughout, avoiding the numerical instability of finite-difference approximations---which can be severe for the CV criterion, where small perturbations in $h$ produce noisy changes in the leave-one-out residuals.
 Armijo backtracking handles the non-convex regions that can arise for small sample sizes: when $n$ is small, the CV surface may have negative curvature (Hessian $< 0$) near the boundary, causing pure Newton steps to ascend rather than descend.
-The backtracking loop halves the step size until descent is achieved, guaranteeing convergence to a local minimum.
+Backtracking halves the step size to seek a decrease. The search can stop before reaching a minimum, and a local minimum need not be global.
 The safeguards---positivity constraints and step size limits---rarely activate in practice but prevent the algorithm from proposing negative bandwidths or taking excessively large steps when the Hessian is near zero.
 
 Having established the algorithm, we now analyze its computational cost relative to existing methods.
@@ -322,25 +320,25 @@ Having established the algorithm, we now analyze its computational cost relative
 \toprule
 Method & Evaluations & Total Cost \\
 \midrule
-Grid search & 50 & $O(n^2 \times 50)$ \\
-Golden section & 10--12 & $O(n^2 \times 11)$ \\
-\textbf{Analytic Newton} & \textbf{8} & $O(n^2 \times 8)$ \\
-Plug-in (Silverman) & 1 & $O(n)$ \\
+Grid search & 50 & $O(50 n^2)$ \\
+Bounded search & $B$ & $O(n^2 B)$ \\
+\textbf{Analytic Newton} & $J+S$ & $O(n^2(J+S))$ \\
+Plug-in (Silverman) & 0 & $O(n)$ \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 Each objective evaluation costs $O(n^2)$ due to pairwise kernel computations.
 Table~\ref{tab:complexity} compares the total cost across methods.
-Our analytic Newton approach requires 6$\times$ fewer evaluations than grid search while finding the identical optimum.
+Here $B$ counts calls in a bounded scalar search, $J$ counts joint evaluations of the objective and its derivatives, and $S$ counts score-only calls during the line search. Rejected proposals contribute to $S$.
 
 \paragraph{Per-evaluation overhead.}
 Newton requires computing the Hessian alongside the objective and gradient.
-For the LSCV criterion, this adds $\sim$50\% overhead per evaluation (three kernel sums instead of one).
-The wall-clock benefit varies by task: substantial for NW regression, negligible for univariate KDE (Section~\ref{sec:timing}).
+The extra cost depends on how much of the pairwise computation the derivatives share with the score.
+In the original $n=200$ comparison, Newton was faster for NW regression and slower for KDE (Table~\ref{tab:main-results}).
 
 For very large $n$, random subsampling---selecting the bandwidth using $m \ll n$ points---reduces cost to $O(m^2)$.
-This works because the CV surface is smooth and the optimal bandwidth is relatively insensitive to the exact sample: choosing $m = 1000$ typically yields a bandwidth within a few percent of the full-sample optimum.
+A subsample changes the criterion and can change the selected bandwidth.
 Our implementation exposes this via the \texttt{max\_n} parameter.
 
 \section{Simulation Study}
@@ -356,14 +354,15 @@ Performance is measured by integrated squared error (ISE): $\int (\hat{f}_h - f)
 
 \paragraph{NW regression.}
 We generate $x_i \sim \text{Uniform}(-2, 2)$ and $y_i = \sin(2x_i) + \varepsilon_i$ with $\varepsilon_i \sim \mathcal{N}(0, \sigma^2)$.
-Performance is measured by test-set MSE on 10,000 points.
+The simulation script measures mean squared error against the regression function on 1,000 equally spaced points in $[-2,2]$.
 
 \paragraph{Experimental design.}
 We vary sample size across $n \in \{100, 200, 500\}$ and noise level across $\sigma \in \{0.5, 1.0, 2.0\}$, using both Gaussian and Epanechnikov kernels.
 Each configuration is replicated 20 times to quantify variability.
 
-We compare four bandwidth selection methods: grid search over 50 log-spaced candidates (the standard exhaustive approach), golden-section search (a bracketing method that exploits unimodality), our analytic Newton--Armijo algorithm, and Silverman's rule-of-thumb as a plug-in baseline.
-Grid search serves as the reference for statistical performance, since it evaluates the CV criterion densely enough to locate the global minimum; the question is whether Newton can match this accuracy with fewer evaluations.
+We compare a grid of 50 log-spaced candidates, bounded scalar minimization, Newton with a line search, and Silverman's rule of thumb.
+The bounded method (labeled Golden in the simulation files) uses SciPy's bounded Brent search. Its callbacks compute and discard derivatives, whereas the grid uses score-only calls. These timings therefore compare implementations and may overstate the cost of bounded search.
+The grid provides a reference. Neither search guarantees a global minimum.
 
 \subsection{Results}
 
@@ -371,16 +370,16 @@ Grid search serves as the reference for statistical performance, since it evalua
 \centering
 \caption{Bandwidth selection performance: accuracy and speed for KDE and NW regression.}
 \label{tab:main-results}
-\begin{tabular}{lcrrcrr}
+\begin{tabular}{lrrcrr}
 \toprule
- & & \multicolumn{2}{c}{KDE} & & \multicolumn{2}{c}{NW Regression} \\
-\cmidrule(lr){3-4} \cmidrule(lr){6-7}
-Method & Evals & ISE ($\times 10^{-3}$) & Time (ms) & & MSE & Time (ms) \\
+ & \multicolumn{2}{c}{KDE} & & \multicolumn{2}{c}{NW Regression} \\
+\cmidrule(lr){2-3} \cmidrule(lr){5-6}
+Method & ISE ($\times 10^{-3}$) & Time (ms) & & MSE & Time (ms) \\
 \midrule
-Grid & 50 & 6.46 (0.72) & 12.0 & & 0.047 (0.006) & 7.1 \\
-Golden & $\sim$11 & 6.50 (0.73) & 9.7 & & 0.048 (0.006) & 4.9 \\
-Newton & 8 & 6.20 (0.72) & 13.6 & & 0.048 (0.006) & 2.8 \\
-Silverman & 1 & 24.87 (0.75) & 0.0 & & 0.066 (0.007) & 0.0 \\
+Grid & 6.46 (0.72) & 12.0 & & 0.047 (0.006) & 7.1 \\
+Bounded & 6.50 (0.73) & 9.7 & & 0.048 (0.006) & 4.9 \\
+Newton & 6.20 (0.72) & 13.6 & & 0.048 (0.006) & 2.8 \\
+Silverman & 24.87 (0.75) & 0.0 & & 0.066 (0.007) & 0.0 \\
 \bottomrule
 \end{tabular}
 
@@ -389,17 +388,17 @@ Silverman & 1 & 24.87 (0.75) & 0.0 & & 0.066 (0.007) & 0.0 \\
 Values are means (standard errors) over 20 replicates. KDE: bimodal DGP, Gaussian kernel, $n=200$. NW: $\sigma=1.0$, Gaussian kernel, $n=200$.
 \end{table}
 
-Table~\ref{tab:main-results} summarizes the main results.
-The central finding is that Newton optimization achieves the same---or marginally better---integrated squared error (for KDE) and mean squared error (for NW regression) as grid search, with Newton occasionally finding a slightly better optimum than the nearest grid point.
-This confirms that the analytic derivatives enable exact optimization of the CV criterion.
-Newton requires only 8 iterations to reach the optimum, compared to 50 evaluations for grid search---a 6$\times$ reduction in function evaluations.
-However, each Newton iteration computes the objective, gradient, and Hessian, adding per-iteration overhead.
-For NW regression, this overhead is modest relative to the evaluation savings, yielding 2.5$\times$ wall-clock speedup.
-For KDE, the overhead approximately offsets the evaluation savings, resulting in similar wall-clock time to grid search.
+Table~\ref{tab:main-results} summarizes the original runs. The original KDE seeds depended on a process-specific hash and were not recorded. Repeating the Gaussian comparison with fixed seeds 200000--200019 gives mean ISE of $0.00767$ for Newton and $0.00762$ for the grid. The small difference changes sign across runs.
+In the original runs, average ISE was slightly lower for Newton than for the grid ($0.00620$ versus $0.00646$), while average regression MSE was slightly higher ($0.048$ versus $0.047$).
+These averages do not establish equivalence or imply that the searches found the same minimum.
+The simulation script did not record the number of Newton score evaluations.
+Each Newton iteration computes the objective, gradient, and Hessian, adding per-iteration overhead.
+For NW regression, the original timings give a 2.5$\times$ wall-clock speedup.
+The corresponding KDE times were 13.6 ms for Newton and 12.0 ms for the grid.
 
 Silverman's rule-of-thumb, by contrast, is consistently sub-optimal on bimodal data.
 The plug-in formula assumes the underlying density is Gaussian and sets the bandwidth accordingly; when applied to mixtures, it averages over the two modes and selects a bandwidth too large to capture the valley between them.
-This oversmoothing inflates the ISE by approximately 4$\times$ compared to cross-validation methods, illustrating why exact CV optimization---rather than asymptotic approximations---remains necessary for non-Gaussian data.
+In this comparison Silverman's rule gives approximately four times the ISE of cross-validation.
 
 \subsection{Scalability}
 \label{sec:timing}
@@ -427,10 +426,9 @@ $n$ & Grid & Newton & Speedup & Grid & Newton & Speedup \\
 Gaussian kernel. KDE: bimodal DGP. NW: $\sigma=1.0$.
 \end{table}
 
-Table~\ref{tab:scalability} reports wall-clock times across sample sizes.
+Table~\ref{tab:scalability} reports historical wall-clock times. The distributed univariate benchmark uses different data and sample sizes and does not reproduce the large-sample rows.
 At small $n$, the overhead of computing the Hessian can exceed the evaluation savings, making Newton comparable or slower than grid search.
-However, as $n$ increases, the $O(n^2)$ cost of each evaluation dominates: Newton's advantage grows from negligible at $n=100$ to 16$\times$ (KDE) and 25--49$\times$ (NW) at $n \geq 10{,}000$.
-This exceeds the theoretical 6.25$\times$ ratio (50 evaluations vs.\ 8 iterations) because Newton computes the objective, gradient, and Hessian together in a single pass over all pairs, sharing computation that grid search must repeat 50 times.
+The ratios at $n=10{,}000$ and $20{,}000$ should be treated as illustrative pending replication. The package defaults to at most 5,000 observations for univariate selection. Full-sample comparisons require \texttt{max\_n=None}.
 
 \subsection{Bootstrap Application}
 \label{sec:bootstrap}
@@ -463,7 +461,7 @@ Table~\ref{tab:bootstrap} shows bootstrap timing for both KDE and NW bandwidth s
 Newton's advantage scales with sample size: at small $n$, the Hessian overhead dominates, but as $n$ grows, Newton becomes increasingly faster.
 For KDE at $n=500$, Newton provides 3.2$\times$ speedup (36.9s vs.\ 11.7s).
 For NW regression at $n=500$, Newton achieves 3.8$\times$ speedup (20.9s vs.\ 5.5s).
-Extrapolating from Table~\ref{tab:scalability}, 200 bootstrap resamples at $n=10{,}000$ would require approximately 100 minutes with grid search versus 4 minutes with Newton---a difference that makes iterative inference practical where it was previously prohibitive.
+Applying the reported single-fit times at $n=10{,}000$ to 200 resamples gives 100 minutes for the grid and 4 minutes for Newton. This extrapolation assumes constant time per fit.
 
 \subsection{Robustness}
 
@@ -486,11 +484,8 @@ The timing comparison shows Newton provides modest speedup in multivariate setti
 \label{sec:discussion}
 
 \paragraph{When to use.}
-The practical value of our method increases with sample size.
 At small $n$ (under 500), Newton's Hessian overhead can offset evaluation savings, yielding comparable or slower performance than grid search.
-At moderate $n$ (1,000--5,000), Newton provides 6--10$\times$ speedup for KDE and 18--26$\times$ for NW regression.
-At large $n$ ($\geq 10{,}000$), Newton dominates: 16$\times$ faster for KDE and 25--49$\times$ for NW regression.
-This makes Newton the preferred choice for bootstrap inference and any application requiring repeated bandwidth selection on large samples.
+For larger samples, compare both wall-clock time and the attained CV score on the same observations.
 
 \paragraph{Limitations.}
 The multivariate extension uses isotropic bandwidth---a single $h$ scaling all dimensions equally---which requires standardizing the data beforehand and precludes capturing dimension-specific smoothness.
@@ -508,9 +503,8 @@ Likelihood cross-validation, which maximizes the product of leave-one-out densit
 
 \section{Conclusion}
 
-We derived closed-form Hessians for the exact LSCV and LOOCV criteria, enabling Newton optimization that finds the cross-validation optimum in 8 iterations versus 50 for grid search.
-This provides identical statistical performance to grid search with speedup that grows with sample size: 16$\times$ for KDE and 25--49$\times$ for NW regression at $n \geq 10{,}000$.
-For bootstrap inference with 200 resamples at $n=10{,}000$, Newton reduces NW bandwidth selection from 100 minutes to 4 minutes---making iterative inference practical where it was previously prohibitive.
+We derived closed-form Hessians for the exact LSCV and LOOCV criteria. They allow Newton search to use local curvature when proposing bandwidths.
+The two searches yielded similar average errors in the reported comparison, although they can select different bandwidths.
 The Python package \texttt{hbw} implements these methods for Gaussian, Epanechnikov, biweight, triweight, and cosine kernels.
 
 \bibliographystyle{plainnat}

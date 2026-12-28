@@ -19,7 +19,7 @@ Over the decades, bandwidth selection methods include:
 * **Global optimization** (Golden-section, Bayesian optimization): reduce grid size (e.g.\ 75 evalu­ations) but still heavy relative to plug-in.
 * **Finite-difference Newton** on CV/GCV: uses $L'(h),L''(h)$ approximated by 3 CV calls per iteration (≈35 calls), often on proxy criteria like GCV.
 
-None of these tackle the **exact LOO CV** for arbitrary kernels with truly analytic second derivatives and zero extra CV calls.
+None of these tackle the **exact LOO CV** for arbitrary kernels with truly analytic second derivatives.
 
 ---
 
@@ -28,7 +28,7 @@ We introduce a **kernel-specific analytic Newton** method for the **exact LOO CV
 
 1. Derives **closed-form** expressions for $L'(h)$ and $L''(h)$ under Gaussian and Epanechnikov kernels.
 2. Executes **Armijo-stabilized Newton** updates with backtracking line search to ensure monotonic decrease.
-3. Performs all computations in a **single analytic pass** through the CV folds, thereby requiring **zero** additional CV evaluations beyond that pass.
+3. Computes derivatives with the score. The line search evaluates additional trial bandwidths.
 
 ---
 
@@ -87,7 +87,7 @@ This guarantees monotonic decrease even on nonconvex surfaces (e.g.\ small-$n$ E
 * **Data**: synthetic sine wave with noise levels $\{0.1,0.2,0.5\}$, sample sizes $n=200,500,1000$.
 * **Kernels**: Gaussian and Epanechnikov.
 * **Replicates**: 10 random seeds.
-* **Methods compared**: Grid search (250 evals), Plug-in (5), Finite-difference Newton (≈35–65), Analytic Newton (0), Golden-section (75), Bayesian opt (75).
+* **Methods compared**: Grid search (250 evals), Plug-in (5), Finite-difference Newton (≈35–65), Analytic Newton (count unavailable), Golden-section (75), Bayesian opt (75).
 * **Metrics**: MSE against ground truth and number of CV evaluations.
 
 ---
@@ -99,13 +99,13 @@ This guarantees monotonic decrease even on nonconvex surfaces (e.g.\ small-$n$ E
 |     **Gaussian** | Grid            |   0.0009±0.0003   |    250   |
 |                  | Plug-in         |   0.0301±0.0017   |     5    |
 |                  | Newton (FD)     |   0.0014±0.0003   |   \~35   |
-|                  | Analytic Newton | **0.0009±0.0003** |   **0**  |
+|                  | Analytic Newton | **0.0009±0.0003** |   —  |
 |                  | Golden          |   0.0009±0.0003   |    75    |
 |                  | Bayesian        |   0.0009±0.0003   |    75    |
 | **Epanechnikov** | Grid            |   0.0009±0.0004   |    250   |
 |                  | Plug-in         |   0.0041±0.0008   |     5    |
 |                  | Newton (FD)     |   0.0041±0.0008   |   \~20   |
-|                  | Analytic Newton | **0.0011±0.0004** |   **0**  |
+|                  | Analytic Newton | **0.0011±0.0004** |   —  |
 |                  | Golden          |   0.0009±0.0004   |    75    |
 |                  | Bayesian        |   0.0009±0.0004   |    75    |
 
@@ -117,9 +117,7 @@ For larger $n$, Epanechnikov analytic MSE converges to grid’s values.
 
 * **Exact LOO CV differentiation** for arbitrary kernels, not a GCV proxy.
 * **Kernel-specific analytic second derivatives** for Gaussian/Epanechnikov.
-* **Zero extra CV calls**: one analytic loop replaces hundreds of evaluations.
-* **Armijo-stabilized Newton** ensures robust convergence on nonconvex surfaces.
-* **Comprehensive benchmarking** demonstrates grid-level accuracy with zero overhead.
+* The line search checks for descent and can stop short of a minimum.
 
 ---
 

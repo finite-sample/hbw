@@ -4,9 +4,8 @@ This module provides optimal bandwidth selection for:
 - Univariate kernel density estimation (KDE) via LSCV minimization
 - Nadaraya-Watson regression via LOOCV-MSE minimization
 
-The key innovation is using closed-form analytic gradients and Hessians
-of the cross-validation objectives, enabling Newton optimization that
-converges in 6-12 evaluations vs 50-100 for grid search.
+Closed-form gradients and Hessians guide a local search. The line search
+can evaluate the score several times per accepted step.
 """
 
 from importlib.metadata import version

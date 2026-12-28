@@ -179,12 +179,14 @@ def timed_golden_section_kde(x: np.ndarray, kernel: str) -> tuple[float, int, fl
     return float(res.x), evals[0], elapsed
 
 
-def timed_newton_kde(x: np.ndarray, kernel: str) -> tuple[float, int, float]:
+# The selector reports accepted steps, which omit rejected trial scores.
+# Leave the Newton call count missing until every score is instrumented.
+def timed_newton_kde(x: np.ndarray, kernel: str) -> tuple[float, None, float]:
     """Newton for KDE bandwidth with timing."""
     t0 = time.perf_counter()
     h_opt = kde_bandwidth(x, kernel=kernel, max_n=None)
     elapsed = time.perf_counter() - t0
-    return h_opt, 8, elapsed
+    return h_opt, None, elapsed
 
 
 def timed_silverman(x: np.ndarray) -> tuple[float, int, float]:
@@ -192,7 +194,7 @@ def timed_silverman(x: np.ndarray) -> tuple[float, int, float]:
     t0 = time.perf_counter()
     h_opt = silverman_bandwidth(x)
     elapsed = time.perf_counter() - t0
-    return h_opt, 1, elapsed
+    return h_opt, 0, elapsed
 
 
 def timed_grid_search_kde_mv(
@@ -212,12 +214,12 @@ def timed_grid_search_kde_mv(
     return float(grid[np.argmin(scores)]), n_grid, elapsed
 
 
-def timed_newton_kde_mv(data: np.ndarray, kernel: str) -> tuple[float, int, float]:
+def timed_newton_kde_mv(data: np.ndarray, kernel: str) -> tuple[float, None, float]:
     """Newton for multivariate KDE bandwidth with timing."""
     t0 = time.perf_counter()
     h_opt = kde_bandwidth_mv(data, kernel=kernel, max_n=None, standardize=False)
     elapsed = time.perf_counter() - t0
-    return h_opt, 8, elapsed
+    return h_opt, None, elapsed
 
 
 def timed_grid_search_nw(
@@ -256,12 +258,12 @@ def timed_golden_section_nw(
 
 def timed_newton_nw(
     x: np.ndarray, y: np.ndarray, kernel: str
-) -> tuple[float, int, float]:
+) -> tuple[float, None, float]:
     """Newton for NW bandwidth with timing."""
     t0 = time.perf_counter()
     h_opt = nw_bandwidth(x, y, kernel=kernel, max_n=None)
     elapsed = time.perf_counter() - t0
-    return h_opt, 8, elapsed
+    return h_opt, None, elapsed
 
 
 # =============================================================================
@@ -343,7 +345,9 @@ def run_kde_simulations(
             sample_func, pdf_func, bounds = DGPS[dgp_name]
             for kernel in kernels:
                 for rep in range(n_reps):
-                    rng = np.random.default_rng(n * 1000 + hash(dgp_name) % 1000 + rep)
+                    rng = np.random.default_rng(
+                        n * 1000 + 100 * list(DGPS).index(dgp_name) + rep
+                    )
                     x = sample_func(n, rng)
 
                     h_grid, ev_grid, t_grid = timed_grid_search_kde(x, kernel)
@@ -603,12 +607,12 @@ def timed_grid_search_nw_mv(
 
 def timed_newton_nw_mv(
     data: np.ndarray, y: np.ndarray, kernel: str
-) -> tuple[float, int, float]:
+) -> tuple[float, None, float]:
     """Newton for multivariate NW bandwidth with timing."""
     t0 = time.perf_counter()
     h_opt = nw_bandwidth_mv(data, y, kernel=kernel, max_n=None)
     elapsed = time.perf_counter() - t0
-    return h_opt, 8, elapsed
+    return h_opt, None, elapsed
 
 
 def mse_nw_mv(
@@ -852,7 +856,9 @@ def plot_eval_counts(kde_df: pd.DataFrame, nw_df: pd.DataFrame) -> None:
     """Plot evaluation count comparison."""
     _, ax = plt.subplots(figsize=(6, 4))
 
-    methods = ["Grid", "Golden", "Newton", "Silverman"]
+    kde_df = kde_df.query("n == 200 and kernel == 'gauss' and dgp == 'bimodal'")
+    nw_df = nw_df.query("n == 200 and kernel == 'gauss' and noise == 1.0")
+    methods = ["Grid", "Golden", "Silverman"]
     kde_means = [kde_df[kde_df["method"] == m]["evals"].mean() for m in methods]
     nw_means = [nw_df[nw_df["method"] == m]["evals"].mean() for m in methods]
 
@@ -863,9 +869,12 @@ def plot_eval_counts(kde_df: pd.DataFrame, nw_df: pd.DataFrame) -> None:
     ax.bar(x + width / 2, nw_means, width, label="NW", color="C1", alpha=0.7)
 
     ax.set_xticks(x)
-    ax.set_xticklabels(methods)
+    ax.set_xticklabels(["Grid", "Bounded", "Silverman"])
     ax.set_ylabel("Mean Evaluations")
-    ax.set_title("Objective Evaluations by Method")
+    ax.set_title(
+        "Gaussian kernel, n = 200, mixture and noise SD 1\n"
+        "CV evaluations (Newton count unavailable)"
+    )
     ax.legend()
     ax.grid(axis="y", alpha=0.3)
 

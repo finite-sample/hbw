@@ -61,8 +61,7 @@ Grid search evaluates $L(h)$ at 50--100 log-spaced values, a brute-force approac
 Golden-section search exploits unimodality of the CV surface to reduce the search to 20--25 evaluations, but this remains expensive when each evaluation requires all $n^2$ pairwise kernel computations.
 Plug-in rules such as Silverman's rule-of-thumb avoid optimization entirely by using asymptotic formulas that assume the underlying density is Gaussian; while computationally trivial at $O(n)$, these rules systematically oversmooth multimodal distributions and undersmooth heavy-tailed ones, sacrificing finite-sample optimality for speed.
 
-\citet{chiu1992bandwidth} proposed Newton's method for GCV-based bandwidth selection, but used finite-difference approximations and the GCV criterion (a proxy, not exact LOOCV).
-To our knowledge, no prior work provides closed-form second derivatives for the \emph{exact} LSCV or LOOCV criteria.
+Bandwidth selection for kernel density estimation has a long history \citep{chiu1991bandwidth}. We focus on the computational problem of searching a given cross-validation criterion.
 
 \paragraph{Contribution.}
 We derive analytic expressions for the gradient $\partial L / \partial h$ and Hessian $\partial^2 L / \partial h^2$ of the LSCV criterion for kernel density estimation---in both univariate and multivariate settings with product kernels---and the LOOCV-MSE criterion for Nadaraya--Watson regression, both univariate and multivariate.

@@ -79,7 +79,7 @@ repeat until |Δh| < 1e‑6 or max_iter:
 | Reference                      | Optimizer         | Criterion                            | Comment                                                     |
 | ------------------------------ | ----------------- | ------------------------------------ | ----------------------------------------------------------- |
 | Loader 1999; Wand & Jones 1995 | Grid / golden     | LSCV                                 | Standard textbooks – 50–100 score calls                     |
-| Chiu 1992                      | Newton            | **GCV** only, Gaussian kernel        | Different objective; omits Hessian for finite‑sample LSCV   |
+| [Chiu 1991](https://doi.org/10.1214/aos/1176348376) | Bandwidth selection | Kernel density estimation | Background on density bandwidths |
 | This work                      | **Newton–Armijo** | **Exact LSCV**, Gauss & Epan kernels | Analytic Hessian for local search |
 
 ---

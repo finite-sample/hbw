@@ -160,9 +160,12 @@ def test_numba_loocv_score_matches_numpy_when_weights_underflow() -> None:
     x = np.linspace(-2, 2, 200)
     y = np.sin(x) + 0.1 * rng.standard_normal(200)
     for h in (1e-6, 1e-4):
-        squared = (x[:, None] - x[None, :]) ** 2
-        np.fill_diagonal(squared, np.inf)
-        logits = -0.5 * (squared - squared.min(axis=1, keepdims=True)) / h**2
+        # linspace gaps are only approximately equal. Subtracting rounded
+        # squares can erase or distort their differences at small h.
+        gaps = np.abs(x[:, None] - x[None, :])
+        np.fill_diagonal(gaps, np.inf)
+        nearest = gaps.min(axis=1, keepdims=True)
+        logits = -0.5 * (gaps - nearest) * (gaps + nearest) / h**2
         expected = np.mean((softmax(logits, axis=1) @ y - y) ** 2)
         assert math.isclose(loocv_mse_score(x, y, h), expected, rel_tol=1e-12)
         assert math.isclose(loocv_score_numba_gauss(x, y, h), expected, rel_tol=1e-12)

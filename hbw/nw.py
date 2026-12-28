@@ -37,8 +37,12 @@ def _gaussian_gaps(a: NDArray[Any], b: NDArray[Any], h: float) -> NDArray[Any]:
     """Scale pairwise differences before squaring, including integer inputs."""
     if np.issubdtype(a.dtype, np.integer):
         gap = np.maximum(a, b) - np.minimum(a, b)
-        if np.all(gap >= 0):
-            return gap / h
+        overflow = gap < 0
+        scaled = gap / h
+        if overflow.any():
+            left, right = np.broadcast_arrays(a, b)
+            scaled[overflow] = (left[overflow].astype(float) - right[overflow]) / h
+        return scaled
     with np.errstate(over="ignore"):
         gap = np.subtract(a, b, dtype=float)
         overflow = ~np.isfinite(gap)
@@ -47,6 +51,17 @@ def _gaussian_gaps(a: NDArray[Any], b: NDArray[Any], h: float) -> NDArray[Any]:
             left, right = np.broadcast_arrays(a, b)
             gap[overflow] = left[overflow] / h - right[overflow] / h
         return gap
+
+
+def _weighted_sum(w: NDArray[Any], y: NDArray[Any], kernel: str) -> NDArray[Any]:
+    """For Gaussian regression, center responses at each held-out value."""
+    if kernel != "gauss":
+        return w @ y
+    # A single shared offset can erase small response differences in a
+    # distant neighborhood. The Gaussian denominator is always positive.
+    diff = np.zeros_like(w)
+    np.subtract(y[None, :], y[:, None], out=diff, where=w != 0, dtype=float)
+    return np.einsum("ij,ij->i", w, diff)
 
 
 def _gaussian_weights(
@@ -198,7 +213,6 @@ def loocv_mse_score(
     if kernel == "gauss":
         u = _gaussian_gaps(x[:, None], x[None, :], h)
         base, _ = _gaussian_weights(u, leave_one_out=True)
-        y = y.astype(float) - y[:1].astype(float)
     elif kernel == "epan":
         u = (x[:, None] - x[None, :]) / h
         mask = np.abs(u) <= 1
@@ -228,11 +242,12 @@ def loocv_mse_score(
         raise ValueError(f"Unknown kernel: {kernel}")
 
     np.fill_diagonal(base, 0.0)
-    num = base @ y
+    num = _weighted_sum(base, y, kernel)
     den = base.sum(axis=1)
     den_safe = np.where(den == 0, np.finfo(float).eps, den)
     m = num / den_safe
-    return float(np.mean((y - m) ** 2))
+    resid = -m if kernel == "gauss" else y - m
+    return float(np.mean(resid**2))
 
 
 def _nw_weights_grad(
@@ -315,23 +330,22 @@ def loocv_mse_grad(
     n = len(x)
     if kernel == "gauss":
         u = _gaussian_gaps(x[:, None], x[None, :], h)
-        y = y.astype(float) - y[:1].astype(float)
     else:
         u = (x[:, None] - x[None, :]) / h
     w, w1 = _nw_weights_grad(u, h, kernel)
     np.fill_diagonal(w, 0.0)
     np.fill_diagonal(w1, 0.0)
 
-    num = w @ y
+    num = _weighted_sum(w, y, kernel)
     den = w.sum(axis=1)
     den_safe = np.where(den == 0, np.finfo(float).eps, den)
     m = num / den_safe
 
-    num1 = w1 @ y
+    num1 = _weighted_sum(w1, y, kernel)
     den1 = w1.sum(axis=1)
     m1 = (num1 * den_safe - num * den1) / (den_safe**2)
 
-    resid = y - m
+    resid = -m if kernel == "gauss" else y - m
     loss = float(np.mean(resid**2))
     grad = float((-2.0 / n) * np.sum(resid * m1))
     return loss, grad
@@ -358,7 +372,6 @@ def loocv_mse(
     n = len(x)
     if kernel == "gauss":
         u = _gaussian_gaps(x[:, None], x[None, :], h)
-        y = y.astype(float) - y[:1].astype(float)
     else:
         u = (x[:, None] - x[None, :]) / h
     w, w1, w2 = _nw_weights(u, h, kernel, leave_one_out=True)
@@ -366,20 +379,20 @@ def loocv_mse(
     np.fill_diagonal(w1, 0.0)
     np.fill_diagonal(w2, 0.0)
 
-    num = w @ y
+    num = _weighted_sum(w, y, kernel)
     den = w.sum(axis=1)
     den_safe = np.where(den == 0, np.finfo(float).eps, den)
     m = num / den_safe
 
-    num1 = w1 @ y
+    num1 = _weighted_sum(w1, y, kernel)
     den1 = w1.sum(axis=1)
     m1 = (num1 * den_safe - num * den1) / (den_safe**2)
 
-    num2 = w2 @ y
+    num2 = _weighted_sum(w2, y, kernel)
     den2 = w2.sum(axis=1)
     m2 = (num2 * den_safe - num * den2) / (den_safe**2) - 2 * m1 * den1 / den_safe
 
-    resid = y - m
+    resid = -m if kernel == "gauss" else y - m
     loss = float(np.mean(resid**2))
     grad = float((-2.0 / n) * np.sum(resid * m1))
     hess = float((2.0 / n) * np.sum(m1 * m1 - resid * m2))

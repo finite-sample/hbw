@@ -203,3 +203,27 @@ def test_opposite_signs_at_large_scale():
     np.testing.assert_allclose(
         nw_predict_mv(x[:, None], y, [[-1e308]], 1e308), expected
     )
+
+
+@pytest.mark.parametrize(
+    ("x", "y", "h", "expected"),
+    [
+        (np.array([0.0, 0.0, 40.0, 40.0]), [2.0**60, 2.0**60, 0.0, 1.0], 1.0, 0.5),
+        (
+            np.array([2**53, 2**53 + 1, 2**53 + 2, -(2**63), -(2**63)]),
+            [0.0, 1.0, 0.0, 0.0, 0.0],
+            0.01,
+            0.6,
+        ),
+    ],
+)
+def test_local_neighborhoods_are_independent_of_distant_pairs(x, y, h, expected):
+    y = np.asarray(y)
+    for order in (np.arange(len(x)), np.roll(np.arange(len(x)), 2)):
+        a, b = x[order], y[order]
+        assert loocv_mse_score(a, b, h) == pytest.approx(expected)
+        np.testing.assert_allclose(loocv_mse_grad(a, b, h), [expected, 0])
+        np.testing.assert_allclose(loocv_mse(a, b, h), [expected, 0, 0])
+        np.testing.assert_allclose(loocv_mse_mv(a[:, None], b, h), [expected, 0, 0])
+        for data in (a, a[:, None]):
+            np.testing.assert_allclose(loocv_numba_gauss(data, b, h), [expected, 0, 0])

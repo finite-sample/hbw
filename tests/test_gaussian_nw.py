@@ -105,14 +105,31 @@ def test_compiled_weights_do_not_square_integers():
         assert score(data, y, 1.0) == pytest.approx(1 / 3)
 
 
-def test_common_distance_cancels_across_predictors():
-    x = np.array([[0.0, 0.0], [0.0, 2.0], [2.0**30, 0.0]])
+@pytest.mark.parametrize(
+    ("points", "other_loss"),
+    [
+        ([[0.0, 0.0], [0.0, 2.0], [2.0**30, 0.0]], 2),
+        ([[2.0**30, 0.0, 0.0], [0.0, 2.0**30, 2.0], [0.0, 0.0, 0.0]], 1),
+    ],
+)
+def test_common_distance_cancels_across_predictors(points, other_loss):
+    x = np.array(points)
     y = np.array([0.0, 1.0, 0.0])
-    # For the last row, the first coordinate contributes the same factor
-    # to each training point, leaving weights proportional to 1 and exp(-2).
+    # For the last row, squared distances differ by exactly four,
+    # leaving weights proportional to 1 and exp(-2).
     prediction = 1 / (1 + np.exp(2))
     np.testing.assert_allclose(nw_predict_mv(x[:2], y[:2], x[2:], 1), [prediction])
-    expected = (2 + prediction**2) / 3
+    expected = (other_loss + prediction**2) / 3
     assert loocv_mse_mv(x, y, 1.0)[0] == pytest.approx(expected)
     assert loocv_mv_numba_gauss(x, y, 1.0)[0] == pytest.approx(expected)
     assert loocv_score_mv_numba_gauss(x, y, 1.0) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("scale", [1e155, 1e-155])
+def test_scale_before_squaring_distances(scale):
+    x = np.arange(3.0)
+    y = np.array([0.0, 1.0, 0.0])
+    expected = loocv_mse_score(x, y, 1.0)
+    for data in (x * scale, x[:, None] * scale):
+        assert loocv_numba_gauss(data, y, scale)[0] == pytest.approx(expected)
+        assert loocv_score_numba_gauss(data, y, scale) == pytest.approx(expected)

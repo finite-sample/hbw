@@ -43,14 +43,19 @@ def _gaussian_weights(
         msg = "Gaussian leave-one-out regression requires at least two rows"
         raise ValueError(msg)
     if u.ndim == 3:
-        # A large common distance can hide small differences along another
-        # axis. Each coordinate's minimum also cancels in the weight ratio.
+        # Keep the Neumaier summation error separate until the common
+        # distance cancels, as in the compiled _gaussian_distances.
         r = np.zeros(u.shape[:2])
+        error = np.zeros_like(r)
         for k in range(u.shape[2]):
-            axis = np.square(u[:, :, k])
-            if leave_one_out:
-                np.fill_diagonal(axis, np.inf)
-            r += axis - axis.min(axis=1, keepdims=True)
+            term = np.square(u[:, :, k])
+            total = r + term
+            error += (np.maximum(r, term) - total) + np.minimum(r, term)
+            r = total
+        if leave_one_out:
+            np.fill_diagonal(r, np.inf)
+        r -= r.min(axis=1, keepdims=True)
+        r += error
     else:
         r = np.square(u)
     if leave_one_out:

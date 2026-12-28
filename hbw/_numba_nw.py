@@ -18,39 +18,44 @@ _PI_2 = _PI / 2
 
 
 @numba.njit
-def _gaussian_distances(x: NDArray, j: int, distances: NDArray) -> float:
-    """Center squared distances before summing so a large common term cancels."""
+def _gaussian_distances(x: NDArray, j: int, h: float, distances: NDArray) -> float:
+    """Store standardized squared distances, excluding the held-out point."""
     n = len(x)
     nearest = math.inf
     if x.ndim == 1:
         for i in range(n):
             if i != j:
-                dist = (float(x[j]) - float(x[i])) ** 2
-                distances[i] = dist
-                nearest = min(nearest, dist)
+                d = (float(x[j]) - float(x[i])) / h
+                distances[i] = d * d
+                nearest = min(nearest, distances[i])
         return nearest
 
-    # A shared distance of 2**60 can round away a difference of four in
-    # another coordinate. Subtract each coordinate minimum before addition.
-    # Reassociation under fastmath would undo this order of operations.
-    offsets = np.full(x.shape[1], math.inf)
+    # Neumaier summation retains the small terms until the nearest total
+    # cancels. Rounding the full sum first would make 2**60 and 2**60 + 4
+    # identical. Fastmath reassociation would erase the correction.
+    errors = np.empty(n)
+    for i in range(n):
+        if i == j:
+            continue
+        dist = error = 0.0
+        for k in range(x.shape[1]):
+            d = (float(x[j, k]) - float(x[i, k])) / h
+            term = d * d
+            total = dist + term
+            error += (max(dist, term) - total) + min(dist, term)
+            dist = total
+        distances[i] = dist
+        errors[i] = error
+        nearest = min(nearest, dist)
+    centered_min = math.inf
     for i in range(n):
         if i != j:
-            for k in range(x.shape[1]):
-                d = float(x[j, k]) - float(x[i, k])
-                offsets[k] = min(offsets[k], d * d)
-    for i in range(n):
-        if i != j:
-            dist = 0.0
-            for k in range(x.shape[1]):
-                d = float(x[j, k]) - float(x[i, k])
-                dist += d * d - offsets[k]
-            distances[i] = dist
-            nearest = min(nearest, dist)
-    return nearest
+            distances[i] = (distances[i] - nearest) + errors[i]
+            centered_min = min(centered_min, distances[i])
+    return centered_min
 
 
-@numba.njit(fastmath=True, parallel=True)
+@numba.njit(parallel=True)
 def loocv_numba_gauss(x: NDArray, y: NDArray, h: float) -> tuple[float, float, float]:
     """Gaussian leave-one-out loss and derivatives, for vectors or matrices."""
     n = len(x)
@@ -65,7 +70,7 @@ def loocv_numba_gauss(x: NDArray, y: NDArray, h: float) -> tuple[float, float, f
     for j in numba.prange(n):
         tid = numba.get_thread_id()
         distances = np.empty(n)
-        nearest = _gaussian_distances(x, j, distances)
+        nearest = _gaussian_distances(x, j, h, distances)
         num = den = num_p = den_p = num_pp = den_pp = 0.0
 
         # Dividing by the closest neighbor's weight cancels in the ratio.
@@ -73,7 +78,7 @@ def loocv_numba_gauss(x: NDArray, y: NDArray, h: float) -> tuple[float, float, f
         for i in range(n):
             if i == j:
                 continue
-            r = (distances[i] - nearest) * inv_h * inv_h
+            r = distances[i] - nearest
             w = math.exp(-0.5 * r)
             wp = w * r
             wpp = wp * (r - 3.0)
@@ -97,23 +102,22 @@ def loocv_numba_gauss(x: NDArray, y: NDArray, h: float) -> tuple[float, float, f
     return local_loss.sum() * inv_n, local_grad.sum() * inv_n, local_hess.sum() * inv_n
 
 
-@numba.njit(fastmath=True, parallel=True)
+@numba.njit(parallel=True)
 def loocv_score_numba_gauss(x: NDArray, y: NDArray, h: float) -> float:
     """Compute Gaussian leave-one-out loss alone for Armijo backtracking."""
     n = len(x)
     if n < 2:
         raise ValueError("Gaussian leave-one-out regression requires at least two rows")
-    inv_h = 1.0 / h
     local_loss = np.zeros(numba.get_num_threads())
     for j in numba.prange(n):
         tid = numba.get_thread_id()
         distances = np.empty(n)
-        nearest = _gaussian_distances(x, j, distances)
+        nearest = _gaussian_distances(x, j, h, distances)
         num = den = 0.0
         for i in range(n):
             if i == j:
                 continue
-            r = (distances[i] - nearest) * inv_h * inv_h
+            r = distances[i] - nearest
             w = math.exp(-0.5 * r)
             num += w * y[i]
             den += w

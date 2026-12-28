@@ -91,3 +91,28 @@ def test_derivatives_for_isolated_points(distance, ndim):
     np.testing.assert_allclose(loocv_mse_mv(data, y, 1.0), expected, **opts)
     np.testing.assert_allclose(loocv_mv_numba_gauss(data, y, 1.0), expected, **opts)
     assert loocv_score_mv_numba_gauss(data, y, 1.0) == pytest.approx(score)
+
+
+def test_compiled_weights_do_not_square_integers():
+    x = np.array([0, 1, 4_000_000_000], dtype=np.int64)
+    y = np.array([0.0, 0.0, 1.0])
+    # Only the isolated last observation can have nonzero error.
+    for fn, score, data in (
+        (loocv_numba_gauss, loocv_score_numba_gauss, x),
+        (loocv_mv_numba_gauss, loocv_score_mv_numba_gauss, x[:, None]),
+    ):
+        assert fn(data, y, 1.0)[0] == pytest.approx(1 / 3)
+        assert score(data, y, 1.0) == pytest.approx(1 / 3)
+
+
+def test_common_distance_cancels_across_predictors():
+    x = np.array([[0.0, 0.0], [0.0, 2.0], [2.0**30, 0.0]])
+    y = np.array([0.0, 1.0, 0.0])
+    # For the last row, the first coordinate contributes the same factor
+    # to each training point, leaving weights proportional to 1 and exp(-2).
+    prediction = 1 / (1 + np.exp(2))
+    np.testing.assert_allclose(nw_predict_mv(x[:2], y[:2], x[2:], 1), [prediction])
+    expected = (2 + prediction**2) / 3
+    assert loocv_mse_mv(x, y, 1.0)[0] == pytest.approx(expected)
+    assert loocv_mv_numba_gauss(x, y, 1.0)[0] == pytest.approx(expected)
+    assert loocv_score_mv_numba_gauss(x, y, 1.0) == pytest.approx(expected)

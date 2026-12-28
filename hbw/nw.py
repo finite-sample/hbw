@@ -39,11 +39,21 @@ def _gaussian_weights(
     """Return relative Gaussian weights and excess squared distances."""
     # The largest eligible weight cancels in the regression ratio. Dividing
     # by it before exponentiation keeps a neighbor even in a very sparse tail.
-    r = np.einsum("ijk,ijk->ij", u, u) if u.ndim == 3 else np.square(u)
+    if leave_one_out and len(u) < 2:
+        msg = "Gaussian leave-one-out regression requires at least two rows"
+        raise ValueError(msg)
+    if u.ndim == 3:
+        # A large common distance can hide small differences along another
+        # axis. Each coordinate's minimum also cancels in the weight ratio.
+        r = np.zeros(u.shape[:2])
+        for k in range(u.shape[2]):
+            axis = np.square(u[:, :, k])
+            if leave_one_out:
+                np.fill_diagonal(axis, np.inf)
+            r += axis - axis.min(axis=1, keepdims=True)
+    else:
+        r = np.square(u)
     if leave_one_out:
-        if len(r) < 2:
-            msg = "Gaussian leave-one-out regression requires at least two rows"
-            raise ValueError(msg)
         np.fill_diagonal(r, np.inf)
     r -= r.min(axis=-1, keepdims=True)
     w = np.exp(-0.5 * r)

@@ -17,21 +17,36 @@ _PI_4 = _PI / 4
 _PI_2 = _PI / 2
 
 
-@numba.njit(fastmath=True)
+@numba.njit
 def _gaussian_distances(x: NDArray, j: int, distances: NDArray) -> float:
-    """Store squared distances, excluding the held-out point from the minimum."""
+    """Center squared distances before summing so a large common term cancels."""
+    n = len(x)
     nearest = math.inf
-    for i in range(len(x)):
-        if i == j:
-            continue
-        if x.ndim == 1:
-            dist = (x[j] - x[i]) ** 2
-        else:
+    if x.ndim == 1:
+        for i in range(n):
+            if i != j:
+                dist = (float(x[j]) - float(x[i])) ** 2
+                distances[i] = dist
+                nearest = min(nearest, dist)
+        return nearest
+
+    # A shared distance of 2**60 can round away a difference of four in
+    # another coordinate. Subtract each coordinate minimum before addition.
+    # Reassociation under fastmath would undo this order of operations.
+    offsets = np.full(x.shape[1], math.inf)
+    for i in range(n):
+        if i != j:
+            for k in range(x.shape[1]):
+                d = float(x[j, k]) - float(x[i, k])
+                offsets[k] = min(offsets[k], d * d)
+    for i in range(n):
+        if i != j:
             dist = 0.0
             for k in range(x.shape[1]):
-                dist += (x[j, k] - x[i, k]) ** 2
-        distances[i] = dist
-        nearest = min(nearest, dist)
+                d = float(x[j, k]) - float(x[i, k])
+                dist += d * d - offsets[k]
+            distances[i] = dist
+            nearest = min(nearest, dist)
     return nearest
 
 

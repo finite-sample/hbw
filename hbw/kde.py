@@ -1,10 +1,9 @@
 """KDE bandwidth selection via LSCV minimization."""
 
 import warnings
-from typing import Any, Literal, overload
+from typing import TYPE_CHECKING, Any, Literal, overload
 
 import numpy as np
-from numpy.typing import ArrayLike, NDArray
 
 from ._kernels import _KERNELS
 from ._numba_kde import (
@@ -30,6 +29,9 @@ from ._optim import (
     _univariate_search,
 )
 from .result import BandwidthResult, _Search, _selection
+
+if TYPE_CHECKING:
+    from numpy.typing import ArrayLike, NDArray
 
 
 def lscv_score(x: NDArray[Any], h: float, kernel: str = "gauss") -> float:

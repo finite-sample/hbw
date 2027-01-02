@@ -7,10 +7,13 @@
 # pyright: reportPrivateImportUsage=false
 
 import math
+from typing import TYPE_CHECKING
 
 import numba
 import numpy as np
-from numpy.typing import NDArray
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
 
 _SQRT_2PI = math.sqrt(2 * math.pi)
 _SQRT_4PI = math.sqrt(4 * math.pi)

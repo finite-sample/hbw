@@ -2,16 +2,16 @@
 
 from fractions import Fraction
 from itertools import accumulate
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numba
 import numpy as np
 
+# Numba evaluates annotations when it decorates these functions.
+from numpy.typing import NDArray  # noqa: TC002
+
 from ._optim import _UNIFORM_START_SCALES, _silverman_h
 from .result import _Search
-
-if TYPE_CHECKING:
-    from numpy.typing import NDArray
 
 
 @numba.njit

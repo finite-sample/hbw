@@ -1,10 +1,12 @@
 """Kernel functions and their derivatives for bandwidth selection."""
 
 from math import sqrt
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from numpy.typing import NDArray
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
 
 _SQRT_2PI = sqrt(2 * np.pi)
 _SQRT_4PI = sqrt(4 * np.pi)

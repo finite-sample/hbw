@@ -1,8 +1,8 @@
 """Compare package bandwidth selectors with a 50-point grid search."""
 
 import time
-from collections.abc import Callable
 from functools import partial
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -29,6 +29,9 @@ from hbw._numba_nw import warmup as warmup_nw
 from hbw._optim import _silverman_h
 from hbw.kde import kde_bandwidth, kde_bandwidth_mv, lscv_mv
 from hbw.nw import loocv_mse_mv, nw_bandwidth, nw_bandwidth_mv
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 KERNELS = ["gauss", "epan", "unif", "biweight", "triweight", "cosine"]
 

@@ -10,7 +10,9 @@ import math
 
 import numba
 import numpy as np
-from numpy.typing import NDArray
+
+# Numba evaluates annotations when it decorates these functions.
+from numpy.typing import NDArray  # noqa: TC002
 
 _SQRT_2PI = math.sqrt(2 * math.pi)
 _PI = math.pi

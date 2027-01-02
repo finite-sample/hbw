@@ -13,7 +13,7 @@ docs:
 	uv run sphinx-build -W docs docs/_build/html
 
 ci-docker:
-	docker run --rm -v $(PWD):/app -w /app python:3.12 bash -c "pip install uv && uv sync --all-groups && uv run pytest"
+	docker run --rm -v $(PWD):/app -w /app python:3.14-slim bash -c "pip install uv && uv sync --all-groups && uv run pytest"
 
 clean:
 	rm -rf dist/ docs/_build/ .pytest_cache/ .ruff_cache/

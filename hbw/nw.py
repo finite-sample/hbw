@@ -1,10 +1,9 @@
 """NW bandwidth selection via LOOCV-MSE minimization."""
 
 import warnings
-from typing import Any, Literal, cast, overload
+from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
 import numpy as np
-from numpy.typing import ArrayLike, NDArray
 
 from ._kernels import _KERNELS, _SQRT_2PI
 from ._numba_nw import (
@@ -31,6 +30,9 @@ from ._optim import (
 )
 from ._uniform_nw import _uniform_nw_bandwidth
 from .result import BandwidthResult, _Search, _selection
+
+if TYPE_CHECKING:
+    from numpy.typing import ArrayLike, NDArray
 
 
 def _nw_weights(
